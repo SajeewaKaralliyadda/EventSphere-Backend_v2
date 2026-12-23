@@ -71,7 +71,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/organizers/tickets/validate")
                                 .hasAnyRole("ORGANIZER", "CO_ORGANIZER", "GATE_SCANNER")
                         .requestMatchers("/api/v1/organizers/**").hasAnyRole("ORGANIZER", "CO_ORGANIZER")
-                        .requestMatchers("/api/v1/gate/**").hasAnyRole("ORGANIZER", "CO_ORGANIZER", "GATE_SCANNER")
+                        // Policy 2.3 statement 3 (RSK-03): legacy /api/v1/gate/** retired; falls through to denyAll().
                         .requestMatchers("/api/v1/attendee/**").hasRole("ATTENDEE")
                         .requestMatchers("/api/v1/payouts/**").hasAnyRole("TENANT_ADMIN", "SUPER_ADMIN")
                         // Any signed-in user; object checks happen in the services
@@ -98,4 +98,4 @@ public class SecurityConfig {
         source.registerCorsConfiguration("/**", configuration);
         return source;
     }
-}
+}

@@ -41,6 +41,9 @@ public class Attendee {
     @Column(name = "check_in_time")
     private LocalDateTime checkInTime;
 
+    @Column(name = "checked_in_by")
+    private UUID checkedInBy;
+
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
 
@@ -71,6 +74,8 @@ public class Attendee {
     public void setCheckInStatus(Boolean checkInStatus) { this.checkInStatus = checkInStatus; }
     public LocalDateTime getCheckInTime() { return checkInTime; }
     public void setCheckInTime(LocalDateTime checkInTime) { this.checkInTime = checkInTime; }
+    public UUID getCheckedInBy() { return checkedInBy; }
+    public void setCheckedInBy(UUID checkedInBy) { this.checkedInBy = checkedInBy; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }

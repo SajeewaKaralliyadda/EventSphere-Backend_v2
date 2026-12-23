@@ -80,6 +80,10 @@ eventsphere:
   frontend-url: ${FRONTEND_URL:http://localhost:3000}
   mail:
     from: ${MAIL_USERNAME}
+  ticket:
+    # Policy 2.3 statement 6: >= 256-bit HMAC secret from environment only (no default, fail fast).
+    signing-key: ${TICKET_SIGNING_KEY}
+    key-version: v1
 
 cloudinary:
   cloud-name: ${CLOUDINARY_CLOUD_NAME}
