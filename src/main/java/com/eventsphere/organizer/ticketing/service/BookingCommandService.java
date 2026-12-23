@@ -23,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -37,6 +38,7 @@ public class BookingCommandService {
     private final TicketTierRepository ticketTierRepository;
     private final PromoCodeRepository promoCodeRepository;
     private final QRCodeGenerator qrCodeGenerator;
+    private final TicketTokenService ticketTokenService;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
     private final StripeRefundService stripeRefundService;
     private final AttendeeRefundRequestRepository attendeeRefundRequestRepository;
@@ -52,6 +54,7 @@ public class BookingCommandService {
                                  TicketTierRepository ticketTierRepository,
                                  PromoCodeRepository promoCodeRepository,
                                  QRCodeGenerator qrCodeGenerator,
+                                 TicketTokenService ticketTokenService,
                                  org.springframework.context.ApplicationEventPublisher eventPublisher,
                                  StripeRefundService stripeRefundService,
                                  AttendeeRefundRequestRepository attendeeRefundRequestRepository,
@@ -63,6 +66,7 @@ public class BookingCommandService {
         this.ticketTierRepository = ticketTierRepository;
         this.promoCodeRepository = promoCodeRepository;
         this.qrCodeGenerator = qrCodeGenerator;
+        this.ticketTokenService = ticketTokenService;
         this.eventPublisher = eventPublisher;
         this.stripeRefundService = stripeRefundService;
         this.attendeeRefundRequestRepository = attendeeRefundRequestRepository;
@@ -165,9 +169,11 @@ public class BookingCommandService {
         for (Attendee attendee : attendees) {
             if (attendee.getQrCodeUrl() == null || attendee.getQrCodeUrl().isEmpty()) {
                 try {
-                    String qrData = "TICKET:" + attendee.getId()
-                            + "|EVENT:" + booking.getEvent().getId()
-                            + "|TIER:" + attendee.getTicketTier().getId();
+                    // Policy 2.3 (RSK-03): signed HMAC-SHA256 QR payload instead of plain-text UUIDs
+                    String qrData = ticketTokenService.sign(
+                            attendee.getId(),
+                            booking.getEvent().getId(),
+                            Instant.now());
                     String base64Qr = qrCodeGenerator.generateQRCodeBase64(qrData);
                     attendee.setQrCodeUrl(base64Qr);
                 } catch (Exception e) {

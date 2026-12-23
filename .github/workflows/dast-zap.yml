@@ -79,6 +79,7 @@ jobs:
           CLOUDINARY_API_KEY: ci-placeholder
           CLOUDINARY_API_SECRET: ci-placeholder
           STRIPE_SECRET_KEY: sk_test_ci_placeholder
+          TICKET_SIGNING_KEY: ci-placeholder-ticket-signing-key-not-a-secret
         run: |
           nohup java -jar target/eventsphere-backend-0.0.1-SNAPSHOT.jar > "$OUT/backend.log" 2>&1 &
           for i in $(seq 1 90); do
