@@ -1,7 +1,7 @@
 package com.eventsphere.organizer.ticketing.service;
 
-import com.eventsphere.organizer.ticketing.dto.AttendeeResponse;
 import com.eventsphere.organizer.ticketing.dto.BookingResponse;
+import com.eventsphere.organizer.ticketing.dto.GuestEntryResponse;
 import com.eventsphere.organizer.ticketing.entity.Booking;
 import com.eventsphere.organizer.ticketing.repository.AttendeeRepository;
 import com.eventsphere.organizer.ticketing.repository.BookingRepository;
@@ -47,14 +47,15 @@ public class BookingQueryService {
     }
 
     /**
-     * Returns all attendees for a booking.
+     * Returns the organizer guest list for a booking as minimal entries
+     * (RSK-06: no attendee e-mail or QR image).
      */
-    public List<AttendeeResponse> getAttendeesForBooking(UUID bookingId) {
+    public List<GuestEntryResponse> getAttendeesForBooking(UUID bookingId) {
         bookingRepository.findById(bookingId)
                 .orElseThrow(() -> new IllegalArgumentException("Booking not found: " + bookingId));
         return attendeeRepository.findByBookingId(bookingId)
                 .stream()
-                .map(AttendeeResponse::from)
+                .map(GuestEntryResponse::from)
                 .toList();
     }
 }

@@ -6,6 +6,8 @@ import com.eventsphere.organizer.ticketing.service.BookingCommandService;
 import com.eventsphere.organizer.ticketing.service.BookingQueryService;
 import com.stripe.model.Refund;
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -26,6 +28,8 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/organizers")
 public class BookingController {
+
+    private static final Logger log = LoggerFactory.getLogger(BookingController.class);
 
     private final BookingCommandService commandService;
     private final BookingQueryService queryService;
@@ -56,7 +60,7 @@ public class BookingController {
 
     @GetMapping("/bookings/{bookingId}/attendees")
     @PreAuthorize("@authz.ownsBooking(#bookingId)")
-    public ResponseEntity<List<AttendeeResponse>> getBookingAttendees(
+    public ResponseEntity<List<GuestEntryResponse>> getBookingAttendees(
             @PathVariable UUID bookingId,
             @AuthenticationPrincipal Jwt jwt) {
         return ResponseEntity.ok(queryService.getAttendeesForBooking(bookingId));
@@ -128,8 +132,14 @@ public class BookingController {
                     "message", "Refund processed successfully"
             ));
         } catch (Exception e) {
+            // RSK-06: the raw refund/Stripe error stays in the server log (masked); the caller
+            // receives only a generic message plus a correlation ID to quote to support.
+            String correlationId = UUID.randomUUID().toString();
+            log.error("[{}] refund failed for booking {}", correlationId, bookingId, e);
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
-                    .body(Map.of("error", e.getMessage()));
+                    .body(Map.of(
+                            "error", "The refund could not be processed.",
+                            "correlationId", correlationId));
         }
     }
 }

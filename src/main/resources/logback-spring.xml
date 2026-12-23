@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  RSK-06 (Information Disclosure) — secure logging.
+
+  Every console log line routes the message through PiiMaskingConverter (conversion word
+  "maskedMsg") so e-mail addresses, JWTs, Stripe identifiers and phone numbers are masked
+  before they reach container stdout or any shipped log. This replaces per-call-site masking
+  with a single cross-cutting control (OWASP A09 / CWE-532).
+-->
+<configuration>
+
+    <conversionRule conversionWord="maskedMsg"
+                    converterClass="com.eventsphere.shared.logging.PiiMaskingConverter"/>
+
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <property name="MASKED_LOG_PATTERN"
+              value="%clr(%d{yyyy-MM-dd HH:mm:ss.SSS}){faint} %clr(%5p) %clr(${PID:- }){magenta} %clr(---){faint} %clr([%15.15t]){faint} %clr(%-40.40logger{39}){cyan} %clr(:){faint} %maskedMsg%n${LOG_EXCEPTION_CONVERSION_WORD:-%wEx}"/>
+
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>${MASKED_LOG_PATTERN}</pattern>
+            <charset>utf8</charset>
+        </encoder>
+    </appender>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+
+</configuration>

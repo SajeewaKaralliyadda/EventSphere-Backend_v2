@@ -21,10 +21,12 @@ spring:
     hibernate:
       ddl-auto: update
     open-in-view: false
-    show-sql: true
+    # RSK-06: SQL logging prints bound parameters (e-mails, names) to stdout, so it is OFF by
+    # default and enabled only under the 'dev' profile (see the profile document at the end).
+    show-sql: false
     properties:
       hibernate:
-        format_sql: true
+        format_sql: false
         dialect: org.hibernate.dialect.PostgreSQLDialect
 
   data:
@@ -87,3 +89,17 @@ cloudinary:
 stripe:
   secret:
     key: ${STRIPE_SECRET_KEY}
+
+# ─── Profile: dev ────────────────────────────────────────────────────────────
+# RSK-06: SQL echo is useful for local debugging but must never run where real PII flows.
+# Activate with SPRING_PROFILES_ACTIVE=dev locally; it is never set in production.
+---
+spring:
+  config:
+    activate:
+      on-profile: dev
+  jpa:
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true

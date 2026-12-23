@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Centralised exception → HTTP status mapping for the entire EventSphere API.
@@ -93,18 +94,18 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(StripeException.class)
     public ResponseEntity<Map<String, Object>> handleStripe(StripeException ex) {
-        log.error("Stripe error [{}]: {}", ex.getCode(), ex.getMessage());
-        return buildError(HttpStatus.BAD_GATEWAY,
-                "Payment provider error: " + ex.getMessage());
+        // RSK-06: never return the provider's raw message (it can disclose Stripe internals).
+        return buildServerError(HttpStatus.BAD_GATEWAY,
+                "The payment provider could not process this request.", ex);
     }
 
     // ── 500 Internal Server Error ─────────────────────────────────────────────
 
     @ExceptionHandler(MessagingException.class)
     public ResponseEntity<Map<String, Object>> handleMessaging(MessagingException ex) {
-        log.error("Email dispatch failed", ex);
-        return buildError(HttpStatus.INTERNAL_SERVER_ERROR,
-                "Email service error: " + ex.getMessage());
+        // RSK-06: SMTP/transport details stay server-side only.
+        return buildServerError(HttpStatus.INTERNAL_SERVER_ERROR,
+                "The message could not be sent. Please try again later.", ex);
     }
 
     @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
@@ -119,9 +120,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleGeneric(Exception ex) {
-        log.error("Unhandled exception", ex);
-        return buildError(HttpStatus.INTERNAL_SERVER_ERROR,
-                "An unexpected error occurred. Please try again later.");
+        return buildServerError(HttpStatus.INTERNAL_SERVER_ERROR,
+                "An unexpected error occurred. Please try again later.", ex);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -130,6 +130,23 @@ public class GlobalExceptionHandler {
         Map<String, Object> body = new HashMap<>();
         body.put("status", status.value());
         body.put("error", message);
+        body.put("timestamp", Instant.now().toString());
+        return ResponseEntity.status(status).body(body);
+    }
+
+    /**
+     * RSK-06: for server-side faults, the client receives only a generic message plus a
+     * correlation ID. The full exception (masked by the logging layer) is logged under the
+     * same ID so operators can trace it without the details ever reaching the caller.
+     */
+    private static ResponseEntity<Map<String, Object>> buildServerError(
+            HttpStatus status, String clientMessage, Exception ex) {
+        String correlationId = UUID.randomUUID().toString();
+        log.error("[{}] {} {}", correlationId, status.value(), ex.getClass().getSimpleName(), ex);
+        Map<String, Object> body = new HashMap<>();
+        body.put("status", status.value());
+        body.put("error", clientMessage);
+        body.put("correlationId", correlationId);
         body.put("timestamp", Instant.now().toString());
         return ResponseEntity.status(status).body(body);
     }
