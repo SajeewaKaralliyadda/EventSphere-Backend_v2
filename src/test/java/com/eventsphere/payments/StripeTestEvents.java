@@ -20,6 +20,15 @@ final class StripeTestEvents {
                 + Webhook.Util.computeHmacSha256(secret, timestamp + "." + payload);
     }
 
+    /** @param refundedTotal everything refunded on the charge so far, in cents */
+    static String chargeRefunded(String eventId, String paymentIntent, long refundedTotal, boolean full) {
+        return """
+                {"id":"%s","object":"event","api_version":"2023-10-16","created":1766600000,
+                 "type":"charge.refunded","data":{"object":{"id":"ch_test","object":"charge",
+                 "payment_intent":"%s","currency":"lkr","amount":150000,"amount_refunded":%d,"refunded":%b}}}
+                """.formatted(eventId, paymentIntent, refundedTotal, full);
+    }
+
     /** A paid checkout for Rs. 1500.00 unless a field is changed. */
     static final class Checkout {
         String eventId = "evt_" + UUID.randomUUID();

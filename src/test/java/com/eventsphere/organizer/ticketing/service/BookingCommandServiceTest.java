@@ -6,7 +6,6 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.eventsphere.identity.entity.User;
 import com.eventsphere.integration.qrcode.QRCodeGenerator;
-import com.eventsphere.integration.stripe.StripeRefundService;
 import com.eventsphere.organizer.events.entity.Event;
 import com.eventsphere.organizer.team.entity.Organizer;
 import com.eventsphere.organizer.ticketing.dto.AttendeeInput;
@@ -48,8 +47,6 @@ class BookingCommandServiceTest {
     private QRCodeGenerator qrCodeGenerator;
     @MockBean
     private TicketTokenService ticketTokenService;
-    @MockBean
-    private StripeRefundService stripeRefundService;
 
     private final UUID issuerId = UUID.randomUUID();
     private Event event;

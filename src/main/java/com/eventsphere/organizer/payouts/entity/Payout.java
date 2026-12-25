@@ -45,6 +45,16 @@ public class Payout {
     @Column(name = "paid_at")
     private LocalDateTime paidAt;
 
+    @Column(name = "paid_by")
+    private UUID paidBy;
+
+    /** Bank reference of the transfer. */
+    @Column(name = "transaction_ref", length = 128)
+    private String transactionRef;
+
+    @Column(name = "payment_reason", length = 500)
+    private String paymentReason;
+
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
 
@@ -75,6 +85,17 @@ public class Payout {
     public void setStatus(PayoutStatus status) { this.status = status; }
     public OrganizerBankProfile getBankProfile() { return bankProfile; }
     public void setBankProfile(OrganizerBankProfile bankProfile) { this.bankProfile = bankProfile; }
+    /** Marks the payout as paid together with the evidence for it (Policy 2.4 statement 5). */
+    public void markPaid(UUID paidBy, String transactionRef, String paymentReason) {
+        this.status = PayoutStatus.PAID;
+        this.paidBy = paidBy;
+        this.paidAt = LocalDateTime.now();
+        this.transactionRef = transactionRef;
+        this.paymentReason = paymentReason;
+    }
+    public UUID getPaidBy() { return paidBy; }
+    public String getPaymentReason() { return paymentReason; }
+    public String getTransactionRef() { return transactionRef; }
     public LocalDateTime getPaidAt() { return paidAt; }
     public void setPaidAt(LocalDateTime paidAt) { this.paidAt = paidAt; }
     public LocalDateTime getCreatedAt() { return createdAt; }

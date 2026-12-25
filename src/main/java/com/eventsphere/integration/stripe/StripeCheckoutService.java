@@ -16,6 +16,8 @@ public class StripeCheckoutService {
 
     /** The only currency EventSphere charges in; the webhook rejects any other. */
     public static final String CURRENCY = "lkr";
+    /** Policy 2.4 statement 2c: the booking ID travels in the metadata as well. */
+    public static final String BOOKING_ID_METADATA = "booking_id";
     /** Session metadata key the webhook uses to check who the payment belongs to. */
     public static final String PURCHASER_ID_METADATA = "purchaser_id";
 
@@ -48,6 +50,7 @@ public class StripeCheckoutService {
                 // The webhook (Policy 2.4) matches the payment to the booking and purchaser with these;
                 // session_id in the success URL lets the client ask about this checkout.
                 .setClientReferenceId(bookingId)
+                .putMetadata(BOOKING_ID_METADATA, bookingId)
                 .putMetadata(PURCHASER_ID_METADATA, purchaserId.toString())
                 .setSuccessUrl(frontendUrl + "/attendee/checkout/success?session_id={CHECKOUT_SESSION_ID}")
                 .setCancelUrl(frontendUrl + "/attendee/checkout/cancel") // Optional cancel route

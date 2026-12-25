@@ -7,6 +7,8 @@ import com.eventsphere.superadmin.payouts.application.command.MarkPayoutPaidComm
 import com.eventsphere.superadmin.payouts.application.command.MarkPayoutPaidCommandHandler;
 import com.eventsphere.superadmin.payouts.application.query.GetPayoutsQueryHandler;
 import jakarta.validation.Valid;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -31,8 +33,10 @@ public class PayoutController {
     }
 
     @PutMapping("/{payoutId}/mark-paid")
-    public PayoutDto markPaid(@PathVariable UUID payoutId, @Valid @RequestBody MarkPaidRequest body) {
-        MarkPayoutPaidCommand command = new MarkPayoutPaidCommand(payoutId, body.getTransactionRef());
+    public PayoutDto markPaid(@PathVariable UUID payoutId, @Valid @RequestBody MarkPaidRequest body,
+                              @AuthenticationPrincipal Jwt jwt) {
+        MarkPayoutPaidCommand command = new MarkPayoutPaidCommand(
+                payoutId, body.getTransactionRef(), body.getReason(), UUID.fromString(jwt.getSubject()));
         return markPaidHandler.handle(command);
     }
 }

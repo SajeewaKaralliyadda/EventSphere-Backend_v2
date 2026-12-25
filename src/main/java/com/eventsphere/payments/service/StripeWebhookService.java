@@ -9,6 +9,7 @@ import com.eventsphere.payments.entity.PaymentEvent.PaymentDetails;
 import com.eventsphere.payments.entity.PaymentEventOutcome;
 import com.eventsphere.payments.repository.PaymentEventRepository;
 import com.stripe.exception.EventDataObjectDeserializationException;
+import com.stripe.model.Charge;
 import com.stripe.model.Event;
 import com.stripe.model.EventDataObjectDeserializer;
 import com.stripe.model.StripeObject;
@@ -29,7 +30,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Records verified Stripe events and confirms the booking a payment belongs to (Policy 2.4, RSK-04).
+ * Records verified Stripe events and confirms or refunds the booking they belong to (Policy 2.4, RSK-04).
  *
  * <p>The ledger row and the booking change share one transaction: either both are stored or neither
  * is, in which case Stripe retries. The unique event ID makes replays harmless.
@@ -45,13 +46,16 @@ public class StripeWebhookService {
     private final PaymentEventRepository paymentEventRepository;
     private final BookingRepository bookingRepository;
     private final BookingCommandService bookingCommandService;
+    private final RefundService refundService;
 
     public StripeWebhookService(PaymentEventRepository paymentEventRepository,
                                 BookingRepository bookingRepository,
-                                BookingCommandService bookingCommandService) {
+                                BookingCommandService bookingCommandService,
+                                RefundService refundService) {
         this.paymentEventRepository = paymentEventRepository;
         this.bookingRepository = bookingRepository;
         this.bookingCommandService = bookingCommandService;
+        this.refundService = refundService;
     }
 
     /**
@@ -77,6 +81,12 @@ public class StripeWebhookService {
             booking = details.bookingId() == null ? null
                     : bookingRepository.findByIdForUpdate(details.bookingId()).orElse(null);
             outcome = reconcile(session, booking);
+        } else if ("charge.refunded".equals(event.getType()) && dataObject(event) instanceof Charge charge) {
+            booking = charge.getPaymentIntent() == null ? null
+                    : bookingRepository.findFirstByStripePaymentIntentId(charge.getPaymentIntent())
+                            .flatMap(found -> bookingRepository.findByIdForUpdate(found.getId())).orElse(null);
+            details = detailsOf(charge, booking);
+            outcome = refundService.applyChargeRefund(booking, charge, event.getId());
         }
 
         Instant createdAt = event.getCreated() == null ? null : Instant.ofEpochSecond(event.getCreated());
@@ -87,6 +97,10 @@ public class StripeWebhookService {
             confirm(booking, details);
         }
 
+        if (outcome == PaymentEventOutcome.REFUND_EXTERNAL) {
+            log.warn("Booking {} was refunded directly in Stripe, without an EventSphere user (event {})",
+                    details.bookingId(), event.getId());
+        }
         if (outcome.isRejected()) {
             log.warn("Stripe event {} rejected: {} (booking {})",
                     event.getId(), outcome, details.bookingId());
@@ -155,6 +169,12 @@ public class StripeWebhookService {
         return new PaymentDetails(parseUuid(session.getClientReferenceId()), session.getId(),
                 session.getPaymentIntent(), session.getPaymentStatus(),
                 session.getAmountTotal(), session.getCurrency());
+    }
+
+    private static PaymentDetails detailsOf(Charge charge, Booking booking) {
+        return new PaymentDetails(booking == null ? null : booking.getId(), null, charge.getPaymentIntent(),
+                Boolean.TRUE.equals(charge.getRefunded()) ? "refunded" : "partially_refunded",
+                charge.getAmountRefunded(), charge.getCurrency());
     }
 
     private static UUID parseUuid(String value) {

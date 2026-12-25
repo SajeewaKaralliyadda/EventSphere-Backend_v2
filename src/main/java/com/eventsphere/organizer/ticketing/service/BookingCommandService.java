@@ -2,9 +2,6 @@ package com.eventsphere.organizer.ticketing.service;
 
 import com.eventsphere.notifications.event.ReceiptDispatchedEvent;
 import com.eventsphere.integration.qrcode.QRCodeGenerator;
-import com.eventsphere.integration.stripe.StripeRefundService;
-import com.eventsphere.attendee.tickets.entity.AttendeeRefundRequest;
-import com.eventsphere.attendee.tickets.repository.AttendeeRefundRequestRepository;
 import com.eventsphere.identity.entity.User;
 import com.eventsphere.identity.repository.UserRepository;
 import com.eventsphere.organizer.events.entity.Event;
@@ -18,7 +15,6 @@ import com.eventsphere.organizer.ticketing.repository.AttendeeRepository;
 import com.eventsphere.organizer.ticketing.repository.BookingRepository;
 import com.eventsphere.organizer.ticketing.repository.PromoCodeRepository;
 import com.eventsphere.organizer.ticketing.repository.TicketTierRepository;
-import com.stripe.model.Refund;
 import jakarta.mail.MessagingException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -42,14 +38,7 @@ public class BookingCommandService {
     private final QRCodeGenerator qrCodeGenerator;
     private final TicketTokenService ticketTokenService;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
-    private final StripeRefundService stripeRefundService;
-    private final AttendeeRefundRequestRepository attendeeRefundRequestRepository;
-    private final com.eventsphere.organizer.payouts.repository.OrganizerPayoutRepository payoutRepository;
-    private final com.eventsphere.organizer.payouts.repository.OrganizerBankProfileRepository bankProfileRepository;
     private final UserRepository userRepository;
-
-    @org.springframework.beans.factory.annotation.Value("${eventsphere.platform.fee-percentage:5}")
-    private BigDecimal platformFeePercentage;
 
     public BookingCommandService(BookingRepository bookingRepository,
                                  AttendeeRepository attendeeRepository,
@@ -59,10 +48,6 @@ public class BookingCommandService {
                                  QRCodeGenerator qrCodeGenerator,
                                  TicketTokenService ticketTokenService,
                                  org.springframework.context.ApplicationEventPublisher eventPublisher,
-                                 StripeRefundService stripeRefundService,
-                                 AttendeeRefundRequestRepository attendeeRefundRequestRepository,
-                                 com.eventsphere.organizer.payouts.repository.OrganizerPayoutRepository payoutRepository,
-                                 com.eventsphere.organizer.payouts.repository.OrganizerBankProfileRepository bankProfileRepository,
                                  UserRepository userRepository) {
         this.bookingRepository = bookingRepository;
         this.attendeeRepository = attendeeRepository;
@@ -72,10 +57,6 @@ public class BookingCommandService {
         this.qrCodeGenerator = qrCodeGenerator;
         this.ticketTokenService = ticketTokenService;
         this.eventPublisher = eventPublisher;
-        this.stripeRefundService = stripeRefundService;
-        this.attendeeRefundRequestRepository = attendeeRefundRequestRepository;
-        this.payoutRepository = payoutRepository;
-        this.bankProfileRepository = bankProfileRepository;
         this.userRepository = userRepository;
     }
 
@@ -257,68 +238,6 @@ public class BookingCommandService {
 
         booking.setStatus("RECEIPT_DISPATCHED");
         bookingRepository.save(booking);
-    }
-
-    // ─── Stripe Refund ─────────────────────────────────────────────────────────
-
-    /**
-     * Issues a percentage-based Stripe refund against the booking's payment intent.
-     * Updates booking status to REFUNDED upon success.
-     */
-    public Refund issueRefund(UUID bookingId, double refundPercentage) throws Exception {
-        Booking booking = bookingRepository.findById(bookingId)
-                .orElseThrow(() -> new IllegalArgumentException("Booking not found: " + bookingId));
-
-        if (booking.getStripePaymentIntentId() == null
-                || booking.getStripePaymentIntentId().isBlank()) {
-            throw new IllegalArgumentException(
-                    "This booking has no Stripe Payment Intent on record — cannot refund");
-        }
-
-        if ("REFUNDED".equals(booking.getStatus())) {
-            throw new IllegalStateException("This booking has already been refunded");
-        }
-
-        Refund refund = stripeRefundService.refundPayment(
-                booking.getStripePaymentIntentId(), refundPercentage);
-
-        booking.setStatus("REFUNDED");
-        
-        // Payout recalculation logic
-        if (booking.getPayoutStatus() == com.eventsphere.organizer.ticketing.entity.BookingPayoutStatus.ACCOUNTED && booking.getPayoutId() != null) {
-            com.eventsphere.organizer.payouts.entity.Payout payout = payoutRepository.findById(booking.getPayoutId()).orElse(null);
-            if (payout != null) {
-                BigDecimal refundAmount = booking.getTotalAmount().multiply(BigDecimal.valueOf(refundPercentage / 100.0));
-                if (payout.getStatus() == com.eventsphere.organizer.payouts.entity.PayoutStatus.PENDING) {
-                    payout.setTotalRevenue(payout.getTotalRevenue().subtract(refundAmount));
-                    BigDecimal newPlatformFee = payout.getTotalRevenue().multiply(platformFeePercentage).divide(new BigDecimal("100"));
-                    payout.setPlatformFee(newPlatformFee);
-                    payout.setNetPayoutAmount(payout.getTotalRevenue().subtract(newPlatformFee));
-                    payoutRepository.save(payout);
-                } else if (payout.getStatus() == com.eventsphere.organizer.payouts.entity.PayoutStatus.PAID) {
-                    com.eventsphere.organizer.payouts.entity.OrganizerBankProfile bankProfile = bankProfileRepository.findByTenantId(payout.getTenantId()).orElse(null);
-                    if (bankProfile != null) {
-                        BigDecimal effectiveRefund = refundAmount.subtract(refundAmount.multiply(platformFeePercentage).divide(new BigDecimal("100")));
-                        bankProfile.setNegativeBalance(bankProfile.getNegativeBalance().add(effectiveRefund));
-                        bankProfileRepository.save(bankProfile);
-                    }
-                }
-            }
-        }
-        
-        bookingRepository.save(booking);
-
-        // Update the attendee refund request if it exists
-        attendeeRefundRequestRepository.findByBookingId(bookingId).ifPresent(request -> {
-            request.setStatus("APPROVED");
-            attendeeRefundRequestRepository.save(request);
-        });
-
-        // Delete associated Attendee records to free up event capacity
-        List<Attendee> attendees = attendeeRepository.findByBookingId(bookingId);
-        attendeeRepository.deleteAll(attendees);
-
-        return refund;
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────

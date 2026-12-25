@@ -24,4 +24,10 @@ public interface AttendeeRepository extends JpaRepository<Attendee, UUID> {
     int atomicCheckIn(@Param("id") UUID id,
                       @Param("checkInTime") LocalDateTime checkInTime,
                       @Param("scannerId") UUID scannerId);
+
+    /** Policy 2.4 (RSK-04): refunded tickets are marked and soft-deleted, never removed. */
+    @Modifying(flushAutomatically = true)
+    @Query("UPDATE Attendee a SET a.status = 'REFUNDED', a.deletedAt = :now, a.updatedAt = :now "
+            + "WHERE a.booking.id = :bookingId")
+    int softDeleteAsRefunded(@Param("bookingId") UUID bookingId, @Param("now") LocalDateTime now);
 }

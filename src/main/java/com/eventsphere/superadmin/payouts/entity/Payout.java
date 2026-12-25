@@ -3,6 +3,7 @@ package com.eventsphere.superadmin.payouts.entity;
 import jakarta.persistence.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.UUID;
 
 @Entity
@@ -35,9 +36,30 @@ public class Payout {
     @Column(length = 128)
     private String transactionRef;
 
+    @Column(name = "paid_by")
+    private UUID paidBy;
+
+    @Column(name = "paid_at")
+    private LocalDateTime paidAt;
+
+    @Column(name = "payment_reason", length = 500)
+    private String paymentReason;
+
     public enum PayoutStatus {
         PENDING, PAID
     }
+
+    /** Marks the payout as paid together with the evidence for it (Policy 2.4 statement 5). */
+    public void markPaid(UUID paidBy, String transactionRef, String paymentReason) {
+        this.status = PayoutStatus.PAID;
+        this.paidBy = paidBy;
+        this.paidAt = LocalDateTime.now();
+        this.transactionRef = transactionRef;
+        this.paymentReason = paymentReason;
+    }
+    public UUID getPaidBy() { return paidBy; }
+    public String getPaymentReason() { return paymentReason; }
+    public LocalDateTime getPaidAt() { return paidAt; }
 
     // --- Getters & Setters ---
 

@@ -44,6 +44,10 @@ public class Attendee {
     @Column(name = "checked_in_by")
     private UUID checkedInBy;
 
+    /** ACTIVE, or REFUNDED for a ticket soft-deleted by a refund (Policy 2.4). */
+    @Column(name = "status", nullable = false, columnDefinition = "varchar(20) not null default 'ACTIVE'")
+    private String status = "ACTIVE";
+
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
 
@@ -76,6 +80,7 @@ public class Attendee {
     public void setCheckInTime(LocalDateTime checkInTime) { this.checkInTime = checkInTime; }
     public UUID getCheckedInBy() { return checkedInBy; }
     public void setCheckedInBy(UUID checkedInBy) { this.checkedInBy = checkedInBy; }
+    public String getStatus() { return status; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }

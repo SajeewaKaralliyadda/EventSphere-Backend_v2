@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 
 import com.eventsphere.attendee.booking.service.AttendeeBookingService;
 import com.eventsphere.integration.stripe.StripeCheckoutService;
+import com.eventsphere.integration.stripe.StripeRefundService;
 import com.eventsphere.organizer.events.entity.Event;
 import com.eventsphere.organizer.team.entity.Organizer;
 import com.eventsphere.organizer.ticketing.entity.Booking;
@@ -17,6 +18,7 @@ import com.eventsphere.organizer.ticketing.service.BookingCommandService;
 import com.eventsphere.payments.entity.PaymentEvent;
 import com.eventsphere.payments.entity.PaymentEventOutcome;
 import com.eventsphere.payments.repository.PaymentEventRepository;
+import com.eventsphere.payments.service.RefundService;
 import com.eventsphere.payments.service.StripeWebhookService;
 import com.stripe.net.Webhook;
 import jakarta.persistence.EntityManager;
@@ -44,7 +46,7 @@ import java.util.UUID;
 @DataJpaTest(properties = {
         "spring.jpa.hibernate.ddl-auto=create-drop",
         "spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.H2Dialect"})
-@Import({StripeWebhookService.class, AttendeeBookingService.class})
+@Import({StripeWebhookService.class, RefundService.class, AttendeeBookingService.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED) // the service must commit and roll back itself
 class StripeWebhookServiceTest {
 
@@ -60,6 +62,8 @@ class StripeWebhookServiceTest {
     private AttendeeBookingService attendeeBookingService;
     @MockBean
     private BookingCommandService bookingCommandService;
+    @MockBean
+    private StripeRefundService stripeRefundService;
     @MockBean
     private StripeCheckoutService stripeCheckoutService;
 

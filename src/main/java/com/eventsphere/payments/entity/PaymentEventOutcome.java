@@ -8,6 +8,10 @@ public enum PaymentEventOutcome {
     ALREADY_PROCESSED,
     /** Checkout finished but the money has not arrived yet (delayed payment methods). */
     NOT_PAID,
+    /** A refund issued through EventSphere, confirmed by Stripe. */
+    REFUND_CONFIRMED,
+    /** A refund made directly in Stripe; recorded without an EventSphere user. */
+    REFUND_EXTERNAL,
     /** Event type that does not change a booking. */
     IGNORED,
     REJECTED_BOOKING_NOT_FOUND,
