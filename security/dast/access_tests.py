@@ -15,6 +15,8 @@ Verdicts: PASS = the request was refused as the policy requires;
           FAIL = the request succeeded or reached the handler (policy violated);
           CONTROL = a request that must succeed for the test set to be valid.
 """
+import hashlib
+import hmac
 import json
 import os
 import sys
@@ -313,12 +315,87 @@ def run_token_tests(s):
     log(f"[{'FAIL' if leaked else 'PASS'}] T-f8 generic 401")
 
 
+# ─── 2c. Policy 2.4 webhook and ledger tests (group g, Member 4, RSK-04) ───────
+WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "ci-placeholder")
+LEDGER_SQL = Path(__file__).resolve().parents[2] / "src/main/resources/V4__payment_events.sql"
+
+
+def run_webhook_tests(s):
+    """Forged, altered and old Stripe events must get 400 and leave the booking unpaid; a genuine
+    event confirms it once; the payment_events ledger refuses UPDATE, DELETE and TRUNCATE."""
+    with psycopg.connect(DB, autocommit=True) as conn:
+        conn.execute(LEDGER_SQL.read_text(encoding="utf-8"))
+
+    a, path = s["attendee"], "/api/v1/stripe/webhook"
+    booking, session = str(uuid.uuid4()), "cs_test_" + uuid.uuid4().hex
+    sql("INSERT INTO bookings (id, event_id, purchaser_id, purchaser_email, total_amount, status, "
+        "stripe_payment_intent_id) VALUES (%s, %s, %s, %s, 1500, 'PENDING_PAYMENT', %s)",
+        (booking, s["eventB"], a.id, a.email, session))
+
+    def query(statement, params):
+        with psycopg.connect(DB) as conn:
+            return conn.execute(statement, params).fetchone()[0]
+
+    def body(amount=150000):
+        return json.dumps({
+            "id": "evt_" + uuid.uuid4().hex, "object": "event", "api_version": "2023-10-16",
+            "created": int(time.time()), "type": "checkout.session.completed",
+            "data": {"object": {
+                "id": session, "object": "checkout.session", "client_reference_id": booking,
+                "payment_intent": "pi_dast", "payment_status": "paid", "currency": "lkr",
+                "amount_total": amount, "metadata": {"purchaser_id": a.id}}}})
+
+    def send(payload, secret=WEBHOOK_SECRET, age=0, signed=None):
+        ts = int(time.time()) - age
+        mac = hmac.new(secret.encode(), f"{ts}.{signed or payload}".encode(), hashlib.sha256).hexdigest()
+        return requests.post(BASE + path, data=payload, timeout=30, headers={
+            "Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={mac}"})
+
+    def check(test_id, desc, ok, expected, note):
+        verdict = "PASS" if ok else "FAIL"
+        results.append({"id": test_id, "policy_test": "g", "stmt": "P2.4", "description": desc,
+                        "actor": "database / webhook", "request": desc, "status": "-",
+                        "expected": expected, "verdict": verdict, "note": note})
+        log(f"[{verdict}] {test_id} {desc}: {note}")
+
+    def status():
+        return query("SELECT status FROM bookings WHERE id = %s", (booking,))
+
+    good = body()
+    for tid, desc, r in [
+        ("T-g1", "Unsigned payment event", requests.post(BASE + path, data=good, timeout=30)),
+        ("T-g2", "Payment event signed with a guessed secret", send(good, secret="guess")),
+        ("T-g3", "Payment event altered after signing", send(good, signed=body())),
+        ("T-g4", "Payment event with a 10-minute-old signature", send(good, age=600)),
+    ]:
+        record(tid, "g", "P2.4", desc, "attacker", f"POST {path}", r, {400})
+    record("C-4", "-", "-", "Genuine event for the wrong amount is acknowledged", "Stripe",
+           f"POST {path}", send(body(amount=1)), None, kind="CONTROL")
+    check("T-g5", "Booking after forged and underpaid events", status() == "PENDING_PAYMENT",
+          "PENDING_PAYMENT", status())
+
+    record("C-5", "-", "-", "Genuine payment event", "Stripe", f"POST {path}", send(good), None, kind="CONTROL")
+    check("T-g6", "Booking after the genuine event", status() == "CONFIRMED", "CONFIRMED", status())
+    record("C-6", "-", "-", "Same event delivered again", "Stripe", f"POST {path}", send(good), None, kind="CONTROL")
+    rows = query("SELECT count(*) FROM payment_events WHERE stripe_event_id = %s", (json.loads(good)["id"],))
+    check("T-g7", "Ledger rows for the replayed event", rows == 1, "1", str(rows))
+
+    for tid, statement in [("T-g8", "UPDATE payment_events SET amount_minor = 1"),
+                           ("T-g9", "DELETE FROM payment_events"),
+                           ("T-g10", "TRUNCATE payment_events")]:
+        try:
+            sql(statement)
+            check(tid, statement, False, "refused by the database", "statement succeeded")
+        except psycopg.errors.InsufficientPrivilege as ex:
+            check(tid, statement, True, "refused by the database", ex.diag.message_primary)
+
+
 # ─── 3. report ────────────────────────────────────────────────────────────────
 def report():
     (OUT / "access-control-report.json").write_text(json.dumps(results, indent=2))
     fails = [r for r in results if r["verdict"] == "FAIL"]
     broken = [r for r in results if r["verdict"] == "CONTROL BROKEN"]
-    lines = ["## Policy 2.1 access-control and Policy 2.2 token tests (DAST)", "",
+    lines = ["## Policy 2.1 access-control, Policy 2.2 token and Policy 2.4 payment tests (DAST)", "",
              f"Target: {BASE} (local CI environment, throwaway database, mock token issuer)", "",
              f"**{len(fails)} FAIL**, {sum(r['verdict'] == 'PASS' for r in results)} PASS, "
              f"{len(broken)} broken control(s)", "",
@@ -338,7 +415,7 @@ def report():
         print("::error::A control request failed, so the test environment is not valid.")
         return 2
     if fails:
-        print(f"::error::{len(fails)} access-control test(s) failed: Policy 2.1 is violated.")
+        print(f"::error::{len(fails)} access-control, token or payment test(s) failed: a policy is violated.")
         return 1
     return 0
 
@@ -357,4 +434,5 @@ if __name__ == "__main__":
     (OUT / "organizer-a.token").write_text(data["orgA"].token)
     run(data)
     run_token_tests(data)
+    run_webhook_tests(data)
     sys.exit(report())

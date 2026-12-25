@@ -171,7 +171,7 @@ public class AttendeeBookingService {
         }
 
         // Generate Stripe Checkout Session
-        Session session = stripeCheckoutService.createCheckoutSession(booking.getId().toString(), event.getTitle(), totalAmount);
+        Session session = stripeCheckoutService.createCheckoutSession(booking.getId().toString(), user.getId(), event.getTitle(), totalAmount);
         
         booking.setStripePaymentIntentId(session.getId()); // Store Session ID here temporarily
         bookingRepository.save(booking);

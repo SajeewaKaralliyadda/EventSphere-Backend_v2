@@ -62,6 +62,8 @@ public class SecurityConfig {
                         .requestMatchers("/error").permitAll()
                         // Public Interface module — no Supabase JWT required
                         .requestMatchers("/api/public/**").permitAll()
+                        // Policy 2.4 (RSK-04): Stripe sends no JWT; the controller verifies its signature
+                        .requestMatchers(HttpMethod.POST, "/api/v1/stripe/webhook").permitAll()
                         // WebSocket handshake; the STOMP CONNECT frame is authenticated in WebSocketConfig
                         .requestMatchers("/ws/**").permitAll()
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
