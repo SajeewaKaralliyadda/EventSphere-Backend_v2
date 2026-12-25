@@ -25,6 +25,8 @@ public record BookingResponse(
         BigDecimal totalAmount,
         String status,
         String stripePaymentIntentId,
+        boolean complimentary,
+        UUID issuedBy,
         LocalDateTime createdAt,
         LocalDateTime updatedAt
 ) {
@@ -38,6 +40,8 @@ public record BookingResponse(
                 b.getTotalAmount(),
                 b.getStatus(),
                 b.getStripePaymentIntentId(),
+                b.isComplimentary(),
+                b.getIssuedBy(),
                 b.getCreatedAt(),
                 b.getUpdatedAt()
         );

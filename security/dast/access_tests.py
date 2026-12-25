@@ -317,14 +317,16 @@ def run_token_tests(s):
 
 # ─── 2c. Policy 2.4 webhook and ledger tests (group g, Member 4, RSK-04) ───────
 WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "ci-placeholder")
-LEDGER_SQL = Path(__file__).resolve().parents[2] / "src/main/resources/V4__payment_events.sql"
+POLICY_SQL = [Path(__file__).resolve().parents[2] / "src/main/resources" / name
+              for name in ("V4__payment_events.sql", "V5__complimentary_bookings.sql")]
 
 
 def run_webhook_tests(s):
     """Forged, altered and old Stripe events must get 400 and leave the booking unpaid; a genuine
     event confirms it once; the payment_events ledger refuses UPDATE, DELETE and TRUNCATE."""
     with psycopg.connect(DB, autocommit=True) as conn:
-        conn.execute(LEDGER_SQL.read_text(encoding="utf-8"))
+        for script in POLICY_SQL:
+            conn.execute(script.read_text(encoding="utf-8"))
 
     a, path = s["attendee"], "/api/v1/stripe/webhook"
     booking, session = str(uuid.uuid4()), "cs_test_" + uuid.uuid4().hex
@@ -373,6 +375,30 @@ def run_webhook_tests(s):
         "attendeeProfile": {"address": "2 Test Road", "isStudent": False}}), "register attendee 2")
     record("T-g12", "g", "P2.4", "Attendee reads another attendee's checkout status", stranger.label,
            f"POST {confirm}", call(stranger, "POST", confirm, json={"sessionId": session}), DENY_OR_HIDE)
+
+    # Organizer routes must not turn an unpaid checkout into a usable ticket.
+    oB = s["orgB"]
+    record("T-g14", "g", "P2.4", "Organizer generates tickets for an unpaid booking", oB.label,
+           "POST /api/v1/organizers/bookings/{unpaid}/generate-receipt",
+           call(oB, "POST", f"/api/v1/organizers/bookings/{booking}/generate-receipt"), {400})
+    record("T-g15", "g", "P2.4", "Organizer dispatches a receipt for an unpaid booking", oB.label,
+           "POST /api/v1/organizers/bookings/{unpaid}/dispatch-receipt",
+           call(oB, "POST", f"/api/v1/organizers/bookings/{booking}/dispatch-receipt",
+                params={"customHtmlBody": "x"}), {400})
+    check("T-g16", "Booking after the organizer receipt calls", status() == "PENDING_PAYMENT",
+          "PENDING_PAYMENT", status())
+
+    # A made-up payment ID on a Rs. 1500 tier must only ever produce a flagged, zero-value booking.
+    r = must(call(oB, "POST", "/api/v1/organizers/bookings", json={
+        "eventId": s["eventB"], "purchaserEmail": "guest@example.test", "purchaserId": a.id,
+        "stripePaymentIntentId": "pi_fake_dast", "totalAmount": 1500, "issuedBy": a.id,
+        "attendees": [{"ticketTierId": s["tierB"], "attendeeName": "Guest",
+                       "attendeeEmail": "guest@example.test"}]}), "issue complimentary booking")
+    with psycopg.connect(DB) as conn:
+        row = conn.execute("SELECT complimentary, total_amount, issued_by::text, purchaser_id, "
+                           "stripe_payment_intent_id FROM bookings WHERE id = %s", (r.json()["id"],)).fetchone()
+    check("T-g17", "Organizer booking sent with a fake payment ID", row == (True, 0, oB.id, None, None),
+          "complimentary, zero-value, issued by the caller, no payment ID", str(tuple(map(str, row))))
 
     good = body()
     for tid, desc, r in [

@@ -39,6 +39,14 @@ public class Booking {
     @Column(name = "stripe_payment_intent_id")
     private String stripePaymentIntentId;
 
+    /** Free booking issued by an organizer (Policy 2.4); cannot be changed after creation. */
+    @Column(name = "complimentary", updatable = false, columnDefinition = "boolean not null default false")
+    private boolean complimentary;
+
+    /** User who issued a complimentary booking; empty for bookings made by the purchaser. */
+    @Column(name = "issued_by", updatable = false)
+    private UUID issuedBy;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "payout_status")
     private BookingPayoutStatus payoutStatus = BookingPayoutStatus.UNACCOUNTED;
@@ -74,6 +82,15 @@ public class Booking {
     public void setStatus(String status) { this.status = status; }
     public String getStripePaymentIntentId() { return stripePaymentIntentId; }
     public void setStripePaymentIntentId(String stripePaymentIntentId) { this.stripePaymentIntentId = stripePaymentIntentId; }
+    public boolean isComplimentary() { return complimentary; }
+    public UUID getIssuedBy() { return issuedBy; }
+    /** Marks this new booking as complimentary: always zero-value, always attributed. */
+    public void markComplimentary(UUID issuerId) {
+        this.complimentary = true;
+        this.issuedBy = java.util.Objects.requireNonNull(issuerId, "issuerId");
+        this.totalAmount = BigDecimal.ZERO;
+        this.stripePaymentIntentId = null;
+    }
     public BookingPayoutStatus getPayoutStatus() { return payoutStatus; }
     public void setPayoutStatus(BookingPayoutStatus payoutStatus) { this.payoutStatus = payoutStatus; }
     public UUID getPayoutId() { return payoutId; }

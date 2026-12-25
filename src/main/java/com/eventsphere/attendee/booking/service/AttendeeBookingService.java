@@ -13,7 +13,6 @@ import com.eventsphere.organizer.ticketing.repository.BookingRepository;
 import com.eventsphere.organizer.ticketing.repository.TicketTierRepository;
 import com.eventsphere.organizer.ticketing.service.BookingCommandService;
 import com.eventsphere.organizer.ticketing.dto.AttendeeInput;
-import com.eventsphere.organizer.ticketing.dto.CreateBookingRequest;
 import com.eventsphere.organizer.ticketing.entity.PromoCode;
 import com.eventsphere.organizer.ticketing.repository.PromoCodeRepository;
 import com.eventsphere.identity.entity.User;
@@ -133,15 +132,8 @@ public class AttendeeBookingService {
 
         if (totalAmount.compareTo(BigDecimal.ZERO) <= 0) {
             // Free booking, confirm immediately
-            CreateBookingRequest createRequest = new CreateBookingRequest(
-                    eventId,
-                    user.getEmail(),
-                    user.getId(),
-                    request.promoCode(),
-                    "FREE_BOOKING",
-                    attendeeInputs
-            );
-            var response = bookingCommandService.createBooking(createRequest);
+            var response = bookingCommandService.createFreeBooking(
+                    eventId, user, request.promoCode(), attendeeInputs);
             return new AttendeeBookingResponse(response.id(), totalAmount, "CONFIRMED", null);
         }
 

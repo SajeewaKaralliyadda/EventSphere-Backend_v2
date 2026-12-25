@@ -69,15 +69,16 @@ public class BookingController {
     // ─── Commands ─────────────────────────────────────────────────────────────
 
     /**
-     * Creates a confirmed booking after the frontend completes Stripe Checkout.
-     * Accepts the Stripe Payment Intent ID for future refund processing.
+     * Issues a complimentary (zero-value) booking, recorded against the signed-in organizer.
+     * Paid bookings exist only through Stripe Checkout and its signed webhook (Policy 2.4).
      */
     @PostMapping("/bookings")
     @PreAuthorize("@authz.ownsEvent(#request.eventId())")
-    public ResponseEntity<BookingResponse> createBooking(
-            @RequestBody @Valid CreateBookingRequest request,
+    public ResponseEntity<BookingResponse> issueComplimentaryBooking(
+            @RequestBody @Valid ComplimentaryBookingRequest request,
             @AuthenticationPrincipal Jwt jwt) {
-        BookingResponse response = commandService.createBooking(request);
+        BookingResponse response = commandService.issueComplimentaryBooking(
+                request, UUID.fromString(jwt.getSubject()));
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
@@ -107,6 +108,8 @@ public class BookingController {
         try {
             commandService.dispatchReceipt(bookingId, customHtmlBody, attachments);
             return ResponseEntity.ok().build();
+        } catch (IllegalStateException e) {
+            throw e; // booking not paid: 400 from GlobalExceptionHandler
         } catch (Exception e) {
             return ResponseEntity.internalServerError().build();
         }
