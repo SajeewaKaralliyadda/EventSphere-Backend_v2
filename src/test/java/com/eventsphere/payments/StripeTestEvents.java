@@ -25,7 +25,7 @@ final class StripeTestEvents {
         String eventId = "evt_" + UUID.randomUUID();
         String type = "checkout.session.completed";
         String apiVersion = "2023-10-16";
-        String sessionId = "cs_test_1";
+        String sessionId = "cs_test_" + UUID.randomUUID();
         String bookingRef;
         String purchaserId;
         String paymentStatus = "paid";

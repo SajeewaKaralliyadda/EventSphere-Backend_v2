@@ -361,6 +361,19 @@ def run_webhook_tests(s):
     def status():
         return query("SELECT status FROM bookings WHERE id = %s", (booking,))
 
+    confirm = "/api/v1/attendee/bookings/confirm"
+    r = call(a, "POST", confirm, json={"sessionId": session})
+    record("C-7", "-", "-", "Purchaser reads the checkout status", a.label, f"POST {confirm}", r, None,
+           kind="CONTROL")
+    check("T-g11", "Booking after the client calls confirm without paying", status() == "PENDING_PAYMENT",
+          "PENDING_PAYMENT", status())
+    stranger = User("another ATTENDEE", "attendee-2@example.test")
+    must(call(stranger, "POST", "/api/identity/users/register", json={
+        "id": stranger.id, "email": stranger.email, "fullName": "DAST Attendee 2", "role": "ATTENDEE",
+        "attendeeProfile": {"address": "2 Test Road", "isStudent": False}}), "register attendee 2")
+    record("T-g12", "g", "P2.4", "Attendee reads another attendee's checkout status", stranger.label,
+           f"POST {confirm}", call(stranger, "POST", confirm, json={"sessionId": session}), DENY_OR_HIDE)
+
     good = body()
     for tid, desc, r in [
         ("T-g1", "Unsigned payment event", requests.post(BASE + path, data=good, timeout=30)),
@@ -376,6 +389,8 @@ def run_webhook_tests(s):
 
     record("C-5", "-", "-", "Genuine payment event", "Stripe", f"POST {path}", send(good), None, kind="CONTROL")
     check("T-g6", "Booking after the genuine event", status() == "CONFIRMED", "CONFIRMED", status())
+    r = call(a, "POST", confirm, json={"sessionId": session})
+    check("T-g13", "Status shown to the purchaser after the webhook", '"CONFIRMED"' in r.text, "CONFIRMED", r.text)
     record("C-6", "-", "-", "Same event delivered again", "Stripe", f"POST {path}", send(good), None, kind="CONTROL")
     rows = query("SELECT count(*) FROM payment_events WHERE stripe_event_id = %s", (json.loads(good)["id"],))
     check("T-g7", "Ledger rows for the replayed event", rows == 1, "1", str(rows))

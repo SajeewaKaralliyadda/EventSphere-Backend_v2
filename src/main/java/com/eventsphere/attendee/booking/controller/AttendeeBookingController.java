@@ -3,6 +3,7 @@ package com.eventsphere.attendee.booking.controller;
 import com.eventsphere.attendee.booking.dto.AttendeeBookingRequest;
 import com.eventsphere.attendee.booking.dto.AttendeeBookingResponse;
 import com.eventsphere.attendee.booking.dto.BookingConfirmRequest;
+import com.eventsphere.attendee.booking.dto.BookingStatusResponse;
 import com.eventsphere.attendee.booking.service.AttendeeBookingService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -34,12 +35,13 @@ public class AttendeeBookingController {
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
+    /** Status only: the booking itself is confirmed by the signed Stripe webhook (Policy 2.4). */
     @PostMapping("/bookings/confirm")
-    public ResponseEntity<Void> confirmBooking(
+    public ResponseEntity<BookingStatusResponse> getCheckoutStatus(
             @Valid @RequestBody BookingConfirmRequest request,
-            @AuthenticationPrincipal Jwt jwt) throws Exception {
+            @AuthenticationPrincipal Jwt jwt) {
 
-        attendeeBookingService.confirmBooking(request.sessionId());
-        return ResponseEntity.ok().build();
+        return ResponseEntity.ok(attendeeBookingService.getCheckoutStatus(
+                request.sessionId(), UUID.fromString(jwt.getSubject())));
     }
 }

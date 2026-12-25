@@ -19,6 +19,8 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
     @Query("SELECT b FROM Booking b WHERE b.id = :id")
     Optional<Booking> findByIdForUpdate(@Param("id") UUID id);
 
+    Optional<Booking> findByIdAndPurchaserId(UUID id, UUID purchaserId);
+    Optional<Booking> findFirstByStripePaymentIntentIdAndPurchaserId(String stripePaymentIntentId, UUID purchaserId);
     Optional<Booking> findByIdAndEventId(UUID id, UUID eventId);
     List<Booking> findByEventIdOrderByCreatedAtDesc(UUID eventId);
 

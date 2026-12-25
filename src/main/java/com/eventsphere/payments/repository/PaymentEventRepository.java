@@ -20,5 +20,7 @@ public interface PaymentEventRepository extends Repository<PaymentEvent, UUID> {
 
     Optional<PaymentEvent> findByStripeEventId(String stripeEventId);
 
+    Optional<PaymentEvent> findFirstByCheckoutSessionIdAndOutcome(String checkoutSessionId, String outcome);
+
     List<PaymentEvent> findByBookingIdOrderByReceivedAtAsc(UUID bookingId);
 }

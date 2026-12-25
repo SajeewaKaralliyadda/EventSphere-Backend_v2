@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS payment_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_payment_events_booking_id ON payment_events (booking_id);
+CREATE INDEX IF NOT EXISTS idx_payment_events_checkout_session_id ON payment_events (checkout_session_id);
 
 -- The application connects as the table owner, and an owner keeps its rights after a REVOKE.
 -- A trigger stops the owner as well.

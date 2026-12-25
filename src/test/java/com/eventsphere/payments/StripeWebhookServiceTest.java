@@ -8,6 +8,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import com.eventsphere.attendee.booking.service.AttendeeBookingService;
 import com.eventsphere.integration.stripe.StripeCheckoutService;
 import com.eventsphere.organizer.events.entity.Event;
 import com.eventsphere.organizer.team.entity.Organizer;
@@ -31,6 +32,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -42,7 +44,7 @@ import java.util.UUID;
 @DataJpaTest(properties = {
         "spring.jpa.hibernate.ddl-auto=create-drop",
         "spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.H2Dialect"})
-@Import(StripeWebhookService.class)
+@Import({StripeWebhookService.class, AttendeeBookingService.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED) // the service must commit and roll back itself
 class StripeWebhookServiceTest {
 
@@ -54,8 +56,12 @@ class StripeWebhookServiceTest {
     private EntityManager em;
     @Autowired
     private TransactionTemplate tx;
+    @Autowired
+    private AttendeeBookingService attendeeBookingService;
     @MockBean
     private BookingCommandService bookingCommandService;
+    @MockBean
+    private StripeCheckoutService stripeCheckoutService;
 
     private final UUID purchaserId = UUID.randomUUID();
     private UUID bookingId;
@@ -63,6 +69,7 @@ class StripeWebhookServiceTest {
 
     @BeforeEach
     void pendingBooking() {
+        String sessionId = "cs_test_" + UUID.randomUUID();
         bookingId = tx.execute(status -> {
             Organizer organizer = new Organizer();
             organizer.setUserId(UUID.randomUUID());
@@ -81,11 +88,12 @@ class StripeWebhookServiceTest {
             booking.setPurchaserEmail("buyer@example.test");
             booking.setTotalAmount(new BigDecimal("1500.00"));
             booking.setStatus("PENDING_PAYMENT");
-            booking.setStripePaymentIntentId("cs_test_1");
+            booking.setStripePaymentIntentId(sessionId);
             em.persist(booking);
             return booking.getId();
         });
         checkout = new StripeTestEvents.Checkout(bookingId, purchaserId);
+        checkout.sessionId = sessionId;
     }
 
     @Test
@@ -159,6 +167,29 @@ class StripeWebhookServiceTest {
     }
 
     @Test
+    void statusRequestReportsButNeverConfirms() throws Exception {
+        assertThat(checkoutStatus()).isEqualTo("PENDING_PAYMENT");
+        assertThat(booking().getStatus()).isEqualTo("PENDING_PAYMENT");
+
+        process();
+
+        // The booking no longer stores the session ID; the ledger still finds it.
+        assertThat(checkoutStatus()).isEqualTo("CONFIRMED");
+    }
+
+    @Test
+    void statusIsHiddenFromOtherUsersBeforeAndAfterPayment() throws Exception {
+        UUID stranger = UUID.randomUUID();
+        assertThatThrownBy(() -> attendeeBookingService.getCheckoutStatus(checkout.sessionId, stranger))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("404");
+
+        process();
+
+        assertThatThrownBy(() -> attendeeBookingService.getCheckoutStatus(checkout.sessionId, stranger))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("404");
+    }
+
+    @Test
     void failureRollsBackLedgerAndBookingSoStripeCanRetry() throws Exception {
         doThrow(new IllegalStateException("QR failed"))
                 .when(bookingCommandService).generateReceiptPreview(bookingId);
@@ -188,6 +219,10 @@ class StripeWebhookServiceTest {
         String header = StripeTestEvents.signature(payload, StripeTestEvents.WEBHOOK_SECRET, Instant.now());
         return service.process(
                 Webhook.constructEvent(payload, header, StripeTestEvents.WEBHOOK_SECRET), payload);
+    }
+
+    private String checkoutStatus() {
+        return attendeeBookingService.getCheckoutStatus(checkout.sessionId, purchaserId).status();
     }
 
     private Booking booking() {
