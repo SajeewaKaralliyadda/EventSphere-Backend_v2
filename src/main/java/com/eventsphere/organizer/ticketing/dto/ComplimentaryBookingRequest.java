@@ -10,10 +10,10 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Request body for creating a booking after the frontend completes Stripe Checkout.
- * The stripePaymentIntentId is recorded for potential future refunds.
+ * Request body for a complimentary booking issued by an organizer. It has no price, payment ID or
+ * purchaser ID on purpose: those facts are never taken from the client (Policy 2.4).
  */
-public record CreateBookingRequest(
+public record ComplimentaryBookingRequest(
 
         @NotNull(message = "eventId is required")
         UUID eventId,
@@ -21,15 +21,6 @@ public record CreateBookingRequest(
         @NotBlank(message = "purchaserEmail is required")
         @Email(message = "purchaserEmail must be valid")
         String purchaserEmail,
-
-        /** Optional — populated when the purchaser is an authenticated Supabase user. */
-        UUID purchaserId,
-
-        /** Optional promo code to apply during booking creation. */
-        String promoCode,
-
-        /** Stripe Payment Intent ID from the frontend checkout session. */
-        String stripePaymentIntentId,
 
         @NotEmpty(message = "At least one attendee is required")
         @Valid

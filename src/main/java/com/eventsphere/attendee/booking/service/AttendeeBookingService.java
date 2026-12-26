@@ -2,6 +2,7 @@ package com.eventsphere.attendee.booking.service;
 
 import com.eventsphere.attendee.booking.dto.AttendeeBookingRequest;
 import com.eventsphere.attendee.booking.dto.AttendeeBookingResponse;
+import com.eventsphere.attendee.booking.dto.BookingStatusResponse;
 import com.eventsphere.integration.stripe.StripeCheckoutService;
 import com.eventsphere.organizer.events.entity.Event;
 import com.eventsphere.organizer.events.repository.EventRepository;
@@ -12,14 +13,17 @@ import com.eventsphere.organizer.ticketing.repository.BookingRepository;
 import com.eventsphere.organizer.ticketing.repository.TicketTierRepository;
 import com.eventsphere.organizer.ticketing.service.BookingCommandService;
 import com.eventsphere.organizer.ticketing.dto.AttendeeInput;
-import com.eventsphere.organizer.ticketing.dto.CreateBookingRequest;
 import com.eventsphere.organizer.ticketing.entity.PromoCode;
 import com.eventsphere.organizer.ticketing.repository.PromoCodeRepository;
 import com.eventsphere.identity.entity.User;
 import com.eventsphere.identity.repository.UserRepository;
+import com.eventsphere.payments.entity.PaymentEventOutcome;
+import com.eventsphere.payments.repository.PaymentEventRepository;
 import com.stripe.model.checkout.Session;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -39,6 +43,7 @@ public class AttendeeBookingService {
     private final StripeCheckoutService stripeCheckoutService;
     private final BookingCommandService bookingCommandService;
     private final PromoCodeRepository promoCodeRepository;
+    private final PaymentEventRepository paymentEventRepository;
 
     public AttendeeBookingService(EventRepository eventRepository,
                                   TicketTierRepository ticketTierRepository,
@@ -47,7 +52,8 @@ public class AttendeeBookingService {
                                   AttendeeRepository attendeeRepository,
                                   StripeCheckoutService stripeCheckoutService,
                                   BookingCommandService bookingCommandService,
-                                  PromoCodeRepository promoCodeRepository) {
+                                  PromoCodeRepository promoCodeRepository,
+                                  PaymentEventRepository paymentEventRepository) {
         this.eventRepository = eventRepository;
         this.ticketTierRepository = ticketTierRepository;
         this.userRepository = userRepository;
@@ -56,6 +62,7 @@ public class AttendeeBookingService {
         this.stripeCheckoutService = stripeCheckoutService;
         this.bookingCommandService = bookingCommandService;
         this.promoCodeRepository = promoCodeRepository;
+        this.paymentEventRepository = paymentEventRepository;
     }
 
     public AttendeeBookingResponse initiateBooking(UUID eventId, AttendeeBookingRequest request, String userIdStr) throws Exception {
@@ -125,15 +132,8 @@ public class AttendeeBookingService {
 
         if (totalAmount.compareTo(BigDecimal.ZERO) <= 0) {
             // Free booking, confirm immediately
-            CreateBookingRequest createRequest = new CreateBookingRequest(
-                    eventId,
-                    user.getEmail(),
-                    user.getId(),
-                    request.promoCode(),
-                    "FREE_BOOKING",
-                    attendeeInputs
-            );
-            var response = bookingCommandService.createBooking(createRequest);
+            var response = bookingCommandService.createFreeBooking(
+                    eventId, user, request.promoCode(), attendeeInputs);
             return new AttendeeBookingResponse(response.id(), totalAmount, "CONFIRMED", null);
         }
 
@@ -171,37 +171,28 @@ public class AttendeeBookingService {
         }
 
         // Generate Stripe Checkout Session
-        Session session = stripeCheckoutService.createCheckoutSession(booking.getId().toString(), event.getTitle(), totalAmount);
+        Session session = stripeCheckoutService.createCheckoutSession(booking.getId().toString(), user.getId(), event.getTitle(), totalAmount);
         
-        booking.setStripePaymentIntentId(session.getId()); // Store Session ID here temporarily
+        booking.setStripePaymentIntentId(session.getId()); // Session ID until the webhook replaces it with the payment intent
         bookingRepository.save(booking);
         
         return new AttendeeBookingResponse(booking.getId(), totalAmount, "PENDING_PAYMENT", session.getUrl());
     }
 
-    public void confirmBooking(String sessionId) throws Exception {
-        // Validates Stripe payment success before finalizing the booking
-        Session session = Session.retrieve(sessionId);
-        if (!"paid".equals(session.getPaymentStatus())) {
-            throw new IllegalStateException("Payment not completed");
-        }
-        
-        String bookingIdStr = session.getClientReferenceId();
-        Booking booking = bookingRepository.findById(UUID.fromString(bookingIdStr))
-                .orElseThrow(() -> new IllegalArgumentException("Booking not found: " + bookingIdStr));
-
-        if ("CONFIRMED".equals(booking.getStatus())) {
-            return; // Already confirmed
-        }
-
-        booking.setStatus("CONFIRMED");
-        // We should replace session ID with actual payment intent ID if we need refunds later
-        if (session.getPaymentIntent() != null) {
-            booking.setStripePaymentIntentId(session.getPaymentIntent());
-        }
-        bookingRepository.save(booking);
-
-        // Optional: Trigger qr generation here using BookingCommandService (if not deferred)
-        bookingCommandService.generateReceiptPreview(booking.getId());
+    /**
+     * Reports the state of the caller's own checkout. It changes nothing: only a signed Stripe event
+     * can confirm a paid booking (Policy 2.4, RSK-04; see StripeWebhookService).
+     */
+    @Transactional(readOnly = true)
+    public BookingStatusResponse getCheckoutStatus(String sessionId, UUID purchaserId) {
+        // While unpaid, the booking holds the session ID. Once confirmed it holds the payment intent
+        // instead, and the ledger links the session to the booking.
+        return bookingRepository.findFirstByStripePaymentIntentIdAndPurchaserId(sessionId, purchaserId)
+                .or(() -> paymentEventRepository
+                        .findFirstByCheckoutSessionIdAndOutcome(sessionId, PaymentEventOutcome.CONFIRMED.name())
+                        .flatMap(event -> bookingRepository.findByIdAndPurchaserId(event.getBookingId(), purchaserId)))
+                .map(booking -> new BookingStatusResponse(booking.getId(), booking.getStatus()))
+                // Same answer for "does not exist" and "belongs to someone else".
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Checkout not found"));
     }
 }

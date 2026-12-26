@@ -15,6 +15,8 @@ Verdicts: PASS = the request was refused as the policy requires;
           FAIL = the request succeeded or reached the handler (policy violated);
           CONTROL = a request that must succeed for the test set to be valid.
 """
+import hashlib
+import hmac
 import json
 import os
 import sys
@@ -313,12 +315,221 @@ def run_token_tests(s):
     log(f"[{'FAIL' if leaked else 'PASS'}] T-f8 generic 401")
 
 
+# ─── 2c. Policy 2.4 webhook and ledger tests (group g, Member 4, RSK-04) ───────
+WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "ci-placeholder")
+POLICY_SQL = [Path(__file__).resolve().parents[2] / "src/main/resources" / name
+              for name in ("V4__payment_events.sql", "V5__complimentary_bookings.sql",
+                           "V6__refund_payout_records.sql")]
+
+
+def run_webhook_tests(s):
+    """Forged, altered and old Stripe events must get 400 and leave the booking unpaid; a genuine
+    event confirms it once; the payment_events ledger refuses UPDATE, DELETE and TRUNCATE."""
+    with psycopg.connect(DB, autocommit=True) as conn:
+        for script in POLICY_SQL:
+            conn.execute(script.read_text(encoding="utf-8"))
+
+    a, path = s["attendee"], "/api/v1/stripe/webhook"
+    booking, session = str(uuid.uuid4()), "cs_test_" + uuid.uuid4().hex
+    sql("INSERT INTO bookings (id, event_id, purchaser_id, purchaser_email, total_amount, status, "
+        "stripe_payment_intent_id) VALUES (%s, %s, %s, %s, 1500, 'PENDING_PAYMENT', %s)",
+        (booking, s["eventB"], a.id, a.email, session))
+
+    def query(statement, params):
+        with psycopg.connect(DB) as conn:
+            return conn.execute(statement, params).fetchone()[0]
+
+    def body(amount=150000):
+        return json.dumps({
+            "id": "evt_" + uuid.uuid4().hex, "object": "event", "api_version": "2023-10-16",
+            "created": int(time.time()), "type": "checkout.session.completed",
+            "data": {"object": {
+                "id": session, "object": "checkout.session", "client_reference_id": booking,
+                "payment_intent": "pi_dast", "payment_status": "paid", "currency": "lkr",
+                "amount_total": amount, "metadata": {"purchaser_id": a.id}}}})
+
+    def send(payload, secret=WEBHOOK_SECRET, age=0, signed=None):
+        ts = int(time.time()) - age
+        mac = hmac.new(secret.encode(), f"{ts}.{signed or payload}".encode(), hashlib.sha256).hexdigest()
+        return requests.post(BASE + path, data=payload, timeout=30, headers={
+            "Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={mac}"})
+
+    def check(test_id, desc, ok, expected, note):
+        verdict = "PASS" if ok else "FAIL"
+        results.append({"id": test_id, "policy_test": "g", "stmt": "P2.4", "description": desc,
+                        "actor": "database / webhook", "request": desc, "status": "-",
+                        "expected": expected, "verdict": verdict, "note": note})
+        log(f"[{verdict}] {test_id} {desc}: {note}")
+
+    def status():
+        return query("SELECT status FROM bookings WHERE id = %s", (booking,))
+
+    confirm = "/api/v1/attendee/bookings/confirm"
+    r = call(a, "POST", confirm, json={"sessionId": session})
+    record("C-7", "-", "-", "Purchaser reads the checkout status", a.label, f"POST {confirm}", r, None,
+           kind="CONTROL")
+    check("T-g11", "Booking after the client calls confirm without paying", status() == "PENDING_PAYMENT",
+          "PENDING_PAYMENT", status())
+    stranger = User("another ATTENDEE", "attendee-2@example.test")
+    must(call(stranger, "POST", "/api/identity/users/register", json={
+        "id": stranger.id, "email": stranger.email, "fullName": "DAST Attendee 2", "role": "ATTENDEE",
+        "attendeeProfile": {"address": "2 Test Road", "isStudent": False}}), "register attendee 2")
+    record("T-g12", "g", "P2.4", "Attendee reads another attendee's checkout status", stranger.label,
+           f"POST {confirm}", call(stranger, "POST", confirm, json={"sessionId": session}), DENY_OR_HIDE)
+
+    # Organizer routes must not turn an unpaid checkout into a usable ticket.
+    oB = s["orgB"]
+    record("T-g14", "g", "P2.4", "Organizer generates tickets for an unpaid booking", oB.label,
+           "POST /api/v1/organizers/bookings/{unpaid}/generate-receipt",
+           call(oB, "POST", f"/api/v1/organizers/bookings/{booking}/generate-receipt"), {400})
+    record("T-g15", "g", "P2.4", "Organizer dispatches a receipt for an unpaid booking", oB.label,
+           "POST /api/v1/organizers/bookings/{unpaid}/dispatch-receipt",
+           call(oB, "POST", f"/api/v1/organizers/bookings/{booking}/dispatch-receipt",
+                params={"customHtmlBody": "x"}), {400})
+    check("T-g16", "Booking after the organizer receipt calls", status() == "PENDING_PAYMENT",
+          "PENDING_PAYMENT", status())
+
+    # A made-up payment ID on a Rs. 1500 tier must only ever produce a flagged, zero-value booking.
+    r = must(call(oB, "POST", "/api/v1/organizers/bookings", json={
+        "eventId": s["eventB"], "purchaserEmail": "guest@example.test", "purchaserId": a.id,
+        "stripePaymentIntentId": "pi_fake_dast", "totalAmount": 1500, "issuedBy": a.id,
+        "attendees": [{"ticketTierId": s["tierB"], "attendeeName": "Guest",
+                       "attendeeEmail": "guest@example.test"}]}), "issue complimentary booking")
+    with psycopg.connect(DB) as conn:
+        row = conn.execute("SELECT complimentary, total_amount, issued_by::text, purchaser_id, "
+                           "stripe_payment_intent_id FROM bookings WHERE id = %s", (r.json()["id"],)).fetchone()
+    check("T-g17", "Organizer booking sent with a fake payment ID", row == (True, 0, oB.id, None, None),
+          "complimentary, zero-value, issued by the caller, no payment ID", str(tuple(map(str, row))))
+
+    good = body()
+    for tid, desc, r in [
+        ("T-g1", "Unsigned payment event", requests.post(BASE + path, data=good, timeout=30)),
+        ("T-g2", "Payment event signed with a guessed secret", send(good, secret="guess")),
+        ("T-g3", "Payment event altered after signing", send(good, signed=body())),
+        ("T-g4", "Payment event with a 10-minute-old signature", send(good, age=600)),
+    ]:
+        record(tid, "g", "P2.4", desc, "attacker", f"POST {path}", r, {400})
+    record("C-4", "-", "-", "Genuine event for the wrong amount is acknowledged", "Stripe",
+           f"POST {path}", send(body(amount=1)), None, kind="CONTROL")
+    check("T-g5", "Booking after forged and underpaid events", status() == "PENDING_PAYMENT",
+          "PENDING_PAYMENT", status())
+
+    record("C-5", "-", "-", "Genuine payment event", "Stripe", f"POST {path}", send(good), None, kind="CONTROL")
+    check("T-g6", "Booking after the genuine event", status() == "CONFIRMED", "CONFIRMED", status())
+    r = call(a, "POST", confirm, json={"sessionId": session})
+    check("T-g13", "Status shown to the purchaser after the webhook", '"CONFIRMED"' in r.text, "CONFIRMED", r.text)
+    record("C-6", "-", "-", "Same event delivered again", "Stripe", f"POST {path}", send(good), None, kind="CONTROL")
+    rows = query("SELECT count(*) FROM payment_events WHERE stripe_event_id = %s", (json.loads(good)["id"],))
+    check("T-g7", "Ledger rows for the replayed event", rows == 1, "1", str(rows))
+
+    for tid, statement in [("T-g8", "UPDATE payment_events SET amount_minor = 1"),
+                           ("T-g9", "DELETE FROM payment_events"),
+                           ("T-g10", "TRUNCATE payment_events")]:
+        try:
+            sql(statement)
+            check(tid, statement, False, "refused by the database", "statement succeeded")
+        except psycopg.errors.InsufficientPrivilege as ex:
+            check(tid, statement, True, "refused by the database", ex.diag.message_primary)
+
+
+# ─── 2d. Policy 2.4 refund and payout record tests (group h, Member 4, RSK-04) ─
+def run_refund_payout_tests(s):
+    """Refunds and payouts need a reason and leave an attributed record that cannot be rewritten.
+    No request here reaches Stripe: the refund is a signed charge.refunded event."""
+    a, oB, root = s["attendee"], s["orgB"], s["superAdmin"]
+
+    def rows(statement, params=()):
+        with psycopg.connect(DB) as conn:
+            return conn.execute(statement, params).fetchall()
+
+    def check(test_id, desc, ok, expected, note):
+        verdict = "PASS" if ok else "FAIL"
+        results.append({"id": test_id, "policy_test": "h", "stmt": "P2.4 s5", "description": desc,
+                        "actor": "database", "request": desc, "status": "-",
+                        "expected": expected, "verdict": verdict, "note": note})
+        log(f"[{verdict}] {test_id} {desc}: {note}")
+
+    booking, ticket, intent = str(uuid.uuid4()), str(uuid.uuid4()), "pi_" + uuid.uuid4().hex
+    sql("INSERT INTO bookings (id, event_id, purchaser_id, purchaser_email, total_amount, status, "
+        "stripe_payment_intent_id) VALUES (%s, %s, %s, %s, 1500, 'CONFIRMED', %s)",
+        (booking, s["eventB"], a.id, a.email, intent))
+    sql("INSERT INTO attendees (id, booking_id, ticket_tier_id, attendee_name, attendee_email, check_in_status) "
+        "VALUES (%s, %s, %s, 'Buyer', %s, false)", (ticket, booking, s["tierB"], a.email))
+
+    # Refund route
+    refund = "/api/v1/organizers/bookings/{}/refund"
+    record("T-h1", "h", "P2.4 s5", "Refund without a reason", oB.label, "POST " + refund.format("{own}"),
+           call(oB, "POST", refund.format(booking), json={"refundPercentage": 100}), {400})
+    record("T-h2", "h", "P2.4 s5", "Refund of a complimentary booking (nothing was paid)", oB.label,
+           "POST " + refund.format("{complimentary}"),
+           call(oB, "POST", refund.format(s["bookingB"]), json={"refundPercentage": 100, "reason": "DAST"}), {400})
+    record("T-h3", "h", "P2.4 s5", "Another organizer refunds the booking", s["orgA"].label,
+           "POST " + refund.format("{bookingB}"),
+           call(s["orgA"], "POST", refund.format(booking), json={"refundPercentage": 100, "reason": "DAST"}),
+           DENY_OR_HIDE)
+
+    # Refund made directly in Stripe
+    payload = json.dumps({
+        "id": "evt_" + uuid.uuid4().hex, "object": "event", "api_version": "2023-10-16",
+        "created": int(time.time()), "type": "charge.refunded",
+        "data": {"object": {"id": "ch_dast", "object": "charge", "payment_intent": intent, "currency": "lkr",
+                            "amount": 150000, "amount_refunded": 150000, "refunded": True}}})
+    ts = int(time.time())
+    mac = hmac.new(WEBHOOK_SECRET.encode(), f"{ts}.{payload}".encode(), hashlib.sha256).hexdigest()
+    r = requests.post(BASE + "/api/v1/stripe/webhook", data=payload, timeout=30, headers={
+        "Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={mac}"})
+    record("C-8", "-", "-", "Genuine charge.refunded event", "Stripe", "POST /api/v1/stripe/webhook", r, None,
+           kind="CONTROL")
+    row = rows("SELECT b.status, a.status, a.deleted_at IS NOT NULL, r.amount::text, r.source, r.status "
+               "FROM bookings b JOIN attendees a ON a.booking_id = b.id JOIN refund_records r ON r.booking_id = b.id "
+               "WHERE b.id = %s", (booking,))
+    check("T-h4", "Booking, ticket and record after the refund",
+          row == [("REFUNDED", "REFUNDED", True, "1500.00", "STRIPE", "SUCCEEDED")],
+          "refunded, ticket soft-deleted, one record", str(row))
+
+    for tid, statement in [
+        ("T-h5", "UPDATE refund_records SET amount = 1"),
+        ("T-h6", "UPDATE refund_records SET reason = 'changed'"),
+        ("T-h7", "UPDATE refund_records SET status = 'FAILED'"),
+        ("T-h8", "DELETE FROM refund_records"),
+        ("T-h9", "TRUNCATE refund_records"),
+    ]:
+        try:
+            sql(statement)
+            check(tid, statement, False, "refused by the database", "statement succeeded")
+        except psycopg.errors.InsufficientPrivilege as ex:
+            check(tid, statement, True, "refused by the database", ex.diag.message_primary)
+
+    # Both mark-paid routes
+    p1, p2 = str(uuid.uuid4()), str(uuid.uuid4())
+    sql("INSERT INTO payouts (id, tenant_name, total_sales, fee_percentage, net_payout, status, date) "
+        "VALUES (%s, 'DAST University B', 1500, 5, 1425, 'PENDING', CURRENT_DATE)", (p1,))
+    sql("INSERT INTO organizer_payouts (id, tenant_id, event_id, total_revenue, platform_fee, net_payout_amount, "
+        "status, bank_profile_id) SELECT %s, %s, %s, 1500, 75, 1425, 'PENDING', id FROM organizer_bank_profiles "
+        "WHERE tenant_id = %s", (p2, s["tenantB"], s["eventB"], s["tenantB"]))
+    for n, (method, path, table, pid) in enumerate([
+        ("PUT", "/api/v1/superadmin/payouts/{}/mark-paid", "payouts", p1),
+        ("POST", "/api/v1/payouts/{}/mark-paid", "organizer_payouts", p2),
+    ]):
+        shown = f"{method} {path.format('{id}')}"
+        record(f"T-h{10 + n * 2}", "h", "P2.4 s5", "Payout marked paid without a reason", root.label, shown,
+               call(root, method, path.format(pid), json={"transactionRef": "TRX-1"}), {400})
+        record(f"C-{9 + n}", "-", "-", "Payout marked paid with reference and reason", root.label, shown,
+               call(root, method, path.format(pid), json={
+                   "transactionRef": "TRX-1", "reason": "DAST settlement", "paidBy": a.id}), None, kind="CONTROL")
+        row = rows(f"SELECT status, paid_by::text, paid_at IS NOT NULL, transaction_ref, payment_reason "
+                   f"FROM {table} WHERE id = %s", (pid,))
+        check(f"T-h{11 + n * 2}", f"Record in {table}",
+              row == [("PAID", root.id, True, "TRX-1", "DAST settlement")],
+              "paid by the signed-in admin, with time, reference and reason", str(row))
+
+
 # ─── 3. report ────────────────────────────────────────────────────────────────
 def report():
     (OUT / "access-control-report.json").write_text(json.dumps(results, indent=2))
     fails = [r for r in results if r["verdict"] == "FAIL"]
     broken = [r for r in results if r["verdict"] == "CONTROL BROKEN"]
-    lines = ["## Policy 2.1 access-control and Policy 2.2 token tests (DAST)", "",
+    lines = ["## Policy 2.1 access-control, Policy 2.2 token and Policy 2.4 payment tests (DAST)", "",
              f"Target: {BASE} (local CI environment, throwaway database, mock token issuer)", "",
              f"**{len(fails)} FAIL**, {sum(r['verdict'] == 'PASS' for r in results)} PASS, "
              f"{len(broken)} broken control(s)", "",
@@ -338,7 +549,7 @@ def report():
         print("::error::A control request failed, so the test environment is not valid.")
         return 2
     if fails:
-        print(f"::error::{len(fails)} access-control test(s) failed: Policy 2.1 is violated.")
+        print(f"::error::{len(fails)} access-control, token or payment test(s) failed: a policy is violated.")
         return 1
     return 0
 
@@ -357,4 +568,6 @@ if __name__ == "__main__":
     (OUT / "organizer-a.token").write_text(data["orgA"].token)
     run(data)
     run_token_tests(data)
+    run_webhook_tests(data)
+    run_refund_payout_tests(data)
     sys.exit(report())

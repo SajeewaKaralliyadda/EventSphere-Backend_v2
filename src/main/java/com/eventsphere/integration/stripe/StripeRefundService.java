@@ -1,37 +1,44 @@
 package com.eventsphere.integration.stripe;
 
 import com.stripe.exception.StripeException;
-import com.stripe.model.PaymentIntent;
 import com.stripe.model.Refund;
+import com.stripe.net.RequestOptions;
 import com.stripe.param.RefundCreateParams;
+import com.stripe.param.RefundListParams;
 import org.springframework.stereotype.Service;
+
+import java.util.Optional;
+import java.util.UUID;
 
 @Service
 public class StripeRefundService {
 
+    private static final String RECORD_ID_METADATA = "refund_record_id";
+
     /**
-     * Executes a refund against an original payment intent.
-     * @param paymentIntentId The Stripe Payment Intent ID
-     * @param refundPercentage The percentage to refund (0.0 to 100.0)
-     * @return Refund object from Stripe
+     * Refunds part or all of a payment.
+     *
+     * @param amountMinor amount in cents, calculated by the server
+     * @param recordId    the refund record; also the idempotency key, so a retry cannot refund twice
      */
-    public Refund refundPayment(String paymentIntentId, double refundPercentage) throws StripeException {
-        if (refundPercentage <= 0.0 || refundPercentage > 100.0) {
-            throw new IllegalArgumentException("Refund percentage must be greater than 0 and less than or equal to 100");
-        }
-
-        // Retrieve the payment intent to get the original amount
-        PaymentIntent intent = PaymentIntent.retrieve(paymentIntentId);
-        long originalAmount = intent.getAmount();
-
-        // Calculate refund amount
-        long refundAmount = (long) (originalAmount * (refundPercentage / 100.0));
-
+    public Refund refund(String paymentIntentId, long amountMinor, UUID recordId) throws StripeException {
         RefundCreateParams params = RefundCreateParams.builder()
                 .setPaymentIntent(paymentIntentId)
-                .setAmount(refundAmount)
+                .setAmount(amountMinor)
+                .putMetadata(RECORD_ID_METADATA, recordId.toString())
                 .build();
+        return Refund.create(params, RequestOptions.builder()
+                .setIdempotencyKey("refund-" + recordId)
+                .build());
+    }
 
-        return Refund.create(params);
+    /** Finds the refund of an interrupted attempt. Stripe forgets idempotency keys after a day or so. */
+    public Optional<Refund> findRefund(String paymentIntentId, UUID recordId) throws StripeException {
+        RefundListParams params = RefundListParams.builder()
+                .setPaymentIntent(paymentIntentId).setLimit(100L).build();
+        return Refund.list(params).getData().stream()
+                .filter(refund -> refund.getMetadata() != null
+                        && recordId.toString().equals(refund.getMetadata().get(RECORD_ID_METADATA)))
+                .findFirst();
     }
 }

@@ -16,7 +16,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -121,16 +120,15 @@ public class PayoutCommandService {
         return savedPayout.getId();
     }
 
-    public void markPayoutPaid(UUID payoutId) {
-        Payout payout = payoutRepository.findById(payoutId)
+    public void markPayoutPaid(UUID payoutId, UUID paidBy, String transactionRef, String reason) {
+        Payout payout = payoutRepository.findByIdForUpdate(payoutId)
                 .orElseThrow(() -> new IllegalArgumentException("Payout not found"));
         
         if (payout.getStatus() != PayoutStatus.PENDING) {
             throw new IllegalStateException("Only PENDING payouts can be marked as PAID");
         }
 
-        payout.setStatus(PayoutStatus.PAID);
-        payout.setPaidAt(LocalDateTime.now());
+        payout.markPaid(paidBy, transactionRef, reason);
         payoutRepository.save(payout);
     }
 

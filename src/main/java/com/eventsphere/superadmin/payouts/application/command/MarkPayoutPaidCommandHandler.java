@@ -17,15 +17,14 @@ public class MarkPayoutPaidCommandHandler {
 
     @Transactional
     public PayoutDto handle(MarkPayoutPaidCommand command) {
-        Payout payout = payoutRepository.findById(command.payoutId())
+        Payout payout = payoutRepository.findByIdForUpdate(command.payoutId())
                 .orElseThrow(() -> new IllegalArgumentException("Payout not found: " + command.payoutId()));
 
         if (payout.getStatus() == Payout.PayoutStatus.PAID) {
             throw new IllegalStateException("Payout " + command.payoutId() + " is already marked as paid.");
         }
 
-        payout.setStatus(Payout.PayoutStatus.PAID);
-        payout.setTransactionRef(command.transactionRef());
+        payout.markPaid(command.paidBy(), command.transactionRef().trim(), command.reason().trim());
         return PayoutDto.from(payoutRepository.save(payout));
     }
 }

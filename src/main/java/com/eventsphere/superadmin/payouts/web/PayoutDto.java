@@ -4,6 +4,7 @@ import com.eventsphere.superadmin.payouts.entity.Payout;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.UUID;
 
 public class PayoutDto {
@@ -16,6 +17,9 @@ public class PayoutDto {
     private String status;
     private LocalDate date;
     private String transactionRef;
+    private UUID paidBy;
+    private LocalDateTime paidAt;
+    private String paymentReason;
 
     // Builder-style static factory
     public static PayoutDto from(Payout p) {
@@ -29,8 +33,15 @@ public class PayoutDto {
         dto.setStatus(p.getStatus().name());
         dto.setDate(p.getDate());
         dto.setTransactionRef(p.getTransactionRef());
+        dto.paidBy = p.getPaidBy();
+        dto.paidAt = p.getPaidAt();
+        dto.paymentReason = p.getPaymentReason();
         return dto;
     }
+
+    public UUID getPaidBy() { return paidBy; }
+    public LocalDateTime getPaidAt() { return paidAt; }
+    public String getPaymentReason() { return paymentReason; }
 
     // --- Getters & Setters ---
     public UUID getId() { return id; }

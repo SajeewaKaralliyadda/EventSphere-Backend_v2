@@ -4,7 +4,8 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import com.eventsphere.organizer.ticketing.dto.*;
 import com.eventsphere.organizer.ticketing.service.BookingCommandService;
 import com.eventsphere.organizer.ticketing.service.BookingQueryService;
-import com.stripe.model.Refund;
+import com.eventsphere.payments.entity.RefundRecord;
+import com.eventsphere.payments.service.RefundService;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,11 +34,14 @@ public class BookingController {
 
     private final BookingCommandService commandService;
     private final BookingQueryService queryService;
+    private final RefundService refundService;
 
     public BookingController(BookingCommandService commandService,
-                             BookingQueryService queryService) {
+                             BookingQueryService queryService,
+                             RefundService refundService) {
         this.commandService = commandService;
         this.queryService = queryService;
+        this.refundService = refundService;
     }
 
     // ─── Query ────────────────────────────────────────────────────────────────
@@ -69,15 +73,16 @@ public class BookingController {
     // ─── Commands ─────────────────────────────────────────────────────────────
 
     /**
-     * Creates a confirmed booking after the frontend completes Stripe Checkout.
-     * Accepts the Stripe Payment Intent ID for future refund processing.
+     * Issues a complimentary (zero-value) booking, recorded against the signed-in organizer.
+     * Paid bookings exist only through Stripe Checkout and its signed webhook (Policy 2.4).
      */
     @PostMapping("/bookings")
     @PreAuthorize("@authz.ownsEvent(#request.eventId())")
-    public ResponseEntity<BookingResponse> createBooking(
-            @RequestBody @Valid CreateBookingRequest request,
+    public ResponseEntity<BookingResponse> issueComplimentaryBooking(
+            @RequestBody @Valid ComplimentaryBookingRequest request,
             @AuthenticationPrincipal Jwt jwt) {
-        BookingResponse response = commandService.createBooking(request);
+        BookingResponse response = commandService.issueComplimentaryBooking(
+                request, UUID.fromString(jwt.getSubject()));
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
@@ -107,30 +112,30 @@ public class BookingController {
         try {
             commandService.dispatchReceipt(bookingId, customHtmlBody, attachments);
             return ResponseEntity.ok().build();
+        } catch (IllegalStateException e) {
+            throw e; // booking not paid: 400 from GlobalExceptionHandler
         } catch (Exception e) {
             return ResponseEntity.internalServerError().build();
         }
     }
 
     /**
-     * Issues a percentage-based Stripe refund against the booking's payment intent.
-     * Updates the booking status to REFUNDED upon success.
+     * Issues a percentage-based Stripe refund, recorded against the signed-in user with a reason
+     * (Policy 2.4 statement 5). The booking becomes REFUNDED and its tickets are soft-deleted.
      */
     @PostMapping("/bookings/{bookingId}/refund")
     @PreAuthorize("@authz.ownsBooking(#bookingId)")
-    public ResponseEntity<Map<String, Object>> issueRefund(
+    public ResponseEntity<Object> issueRefund(
             @PathVariable UUID bookingId,
             @RequestBody @Valid RefundRequest request,
             @AuthenticationPrincipal Jwt jwt) {
         try {
-            Refund refund = commandService.issueRefund(bookingId, request.refundPercentage());
-            return ResponseEntity.ok(Map.of(
-                    "refundId", refund.getId(),
-                    "status", refund.getStatus(),
-                    "amount", refund.getAmount(),
-                    "currency", refund.getCurrency(),
-                    "message", "Refund processed successfully"
-            ));
+            RefundRecord refund = refundService.issueRefund(bookingId, request.refundPercentage(),
+                    request.reason(), UUID.fromString(jwt.getSubject()));
+            return ResponseEntity.ok(new RefundResponse(refund.getStatus().name(), refund.getAmount(),
+                    refund.getCurrency(), "Refund processed successfully"));
+        } catch (IllegalStateException | IllegalArgumentException e) {
+            throw e; // our own rule, safe to show: 400 from GlobalExceptionHandler
         } catch (Exception e) {
             // RSK-06: the raw refund/Stripe error stays in the server log (masked); the caller
             // receives only a generic message plus a correlation ID to quote to support.

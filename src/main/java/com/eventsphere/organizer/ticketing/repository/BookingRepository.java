@@ -1,7 +1,9 @@
 package com.eventsphere.organizer.ticketing.repository;
 
 import com.eventsphere.organizer.ticketing.entity.Booking;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -12,6 +14,14 @@ import java.util.UUID;
 
 public interface BookingRepository extends JpaRepository<Booking, UUID> {
     List<Booking> findByEventId(UUID eventId);
+    /** Locks the booking row until the transaction ends, so payment events cannot race each other. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT b FROM Booking b WHERE b.id = :id")
+    Optional<Booking> findByIdForUpdate(@Param("id") UUID id);
+
+    Optional<Booking> findFirstByStripePaymentIntentId(String stripePaymentIntentId);
+    Optional<Booking> findByIdAndPurchaserId(UUID id, UUID purchaserId);
+    Optional<Booking> findFirstByStripePaymentIntentIdAndPurchaserId(String stripePaymentIntentId, UUID purchaserId);
     Optional<Booking> findByIdAndEventId(UUID id, UUID eventId);
     List<Booking> findByEventIdOrderByCreatedAtDesc(UUID eventId);
 

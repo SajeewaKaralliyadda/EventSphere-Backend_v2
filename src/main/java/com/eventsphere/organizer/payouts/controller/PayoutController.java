@@ -1,5 +1,6 @@
 package com.eventsphere.organizer.payouts.controller;
 
+import com.eventsphere.organizer.payouts.dto.MarkPayoutPaidRequest;
 import com.eventsphere.organizer.payouts.dto.OrganizerBankProfileRequest;
 import com.eventsphere.organizer.payouts.dto.OrganizerBankProfileResponse;
 import com.eventsphere.organizer.payouts.dto.PayoutResponse;
@@ -8,6 +9,8 @@ import com.eventsphere.organizer.payouts.service.PayoutQueryService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -67,8 +70,12 @@ public class PayoutController {
 
     @PostMapping("/{payoutId}/mark-paid")
     @PreAuthorize("hasRole('SUPER_ADMIN')")
-    public ResponseEntity<Void> markPayoutPaid(@PathVariable UUID payoutId) {
-        payoutCommandService.markPayoutPaid(payoutId);
+    public ResponseEntity<Void> markPayoutPaid(
+            @PathVariable UUID payoutId,
+            @Valid @RequestBody MarkPayoutPaidRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
+        payoutCommandService.markPayoutPaid(payoutId, UUID.fromString(jwt.getSubject()),
+                request.transactionRef().trim(), request.reason().trim());
         return ResponseEntity.ok().build();
     }
 

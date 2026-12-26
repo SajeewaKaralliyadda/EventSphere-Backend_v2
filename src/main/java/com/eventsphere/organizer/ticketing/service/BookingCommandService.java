@@ -2,9 +2,8 @@ package com.eventsphere.organizer.ticketing.service;
 
 import com.eventsphere.notifications.event.ReceiptDispatchedEvent;
 import com.eventsphere.integration.qrcode.QRCodeGenerator;
-import com.eventsphere.integration.stripe.StripeRefundService;
-import com.eventsphere.attendee.tickets.entity.AttendeeRefundRequest;
-import com.eventsphere.attendee.tickets.repository.AttendeeRefundRequestRepository;
+import com.eventsphere.identity.entity.User;
+import com.eventsphere.identity.repository.UserRepository;
 import com.eventsphere.organizer.events.entity.Event;
 import com.eventsphere.organizer.events.repository.EventRepository;
 import com.eventsphere.organizer.ticketing.dto.*;
@@ -16,7 +15,6 @@ import com.eventsphere.organizer.ticketing.repository.AttendeeRepository;
 import com.eventsphere.organizer.ticketing.repository.BookingRepository;
 import com.eventsphere.organizer.ticketing.repository.PromoCodeRepository;
 import com.eventsphere.organizer.ticketing.repository.TicketTierRepository;
-import com.stripe.model.Refund;
 import jakarta.mail.MessagingException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,13 +38,7 @@ public class BookingCommandService {
     private final QRCodeGenerator qrCodeGenerator;
     private final TicketTokenService ticketTokenService;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
-    private final StripeRefundService stripeRefundService;
-    private final AttendeeRefundRequestRepository attendeeRefundRequestRepository;
-    private final com.eventsphere.organizer.payouts.repository.OrganizerPayoutRepository payoutRepository;
-    private final com.eventsphere.organizer.payouts.repository.OrganizerBankProfileRepository bankProfileRepository;
-
-    @org.springframework.beans.factory.annotation.Value("${eventsphere.platform.fee-percentage:5}")
-    private BigDecimal platformFeePercentage;
+    private final UserRepository userRepository;
 
     public BookingCommandService(BookingRepository bookingRepository,
                                  AttendeeRepository attendeeRepository,
@@ -56,10 +48,7 @@ public class BookingCommandService {
                                  QRCodeGenerator qrCodeGenerator,
                                  TicketTokenService ticketTokenService,
                                  org.springframework.context.ApplicationEventPublisher eventPublisher,
-                                 StripeRefundService stripeRefundService,
-                                 AttendeeRefundRequestRepository attendeeRefundRequestRepository,
-                                 com.eventsphere.organizer.payouts.repository.OrganizerPayoutRepository payoutRepository,
-                                 com.eventsphere.organizer.payouts.repository.OrganizerBankProfileRepository bankProfileRepository) {
+                                 UserRepository userRepository) {
         this.bookingRepository = bookingRepository;
         this.attendeeRepository = attendeeRepository;
         this.eventRepository = eventRepository;
@@ -68,49 +57,45 @@ public class BookingCommandService {
         this.qrCodeGenerator = qrCodeGenerator;
         this.ticketTokenService = ticketTokenService;
         this.eventPublisher = eventPublisher;
-        this.stripeRefundService = stripeRefundService;
-        this.attendeeRefundRequestRepository = attendeeRefundRequestRepository;
-        this.payoutRepository = payoutRepository;
-        this.bankProfileRepository = bankProfileRepository;
+        this.userRepository = userRepository;
     }
 
     // ─── Create Booking ────────────────────────────────────────────────────────
 
     /**
-     * Creates a confirmed booking after the frontend completes Stripe Checkout.
-     * <ol>
-     *   <li>Applies promo code (if provided) and calculates the final total.</li>
-     *   <li>Creates the {@link Booking} record.</li>
-     *   <li>Creates each {@link Attendee} record.</li>
-     * </ol>
-     * QR code generation is deferred until generate-receipt is called.
+     * Issues a complimentary booking for the organizer's own event (Policy 2.4). It is always
+     * zero-value, flagged, and attributed to the issuer, whatever the ticket tier normally costs.
+     *
+     * @param issuerId the signed-in user, taken from the verified token
      */
-    public BookingResponse createBooking(CreateBookingRequest request) {
-        Event event = eventRepository.findById(request.eventId())
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "Event not found: " + request.eventId()));
+    public BookingResponse issueComplimentaryBooking(ComplimentaryBookingRequest request, UUID issuerId) {
+        Event event = findEvent(request.eventId());
+        List<TicketTier> tiers = findTiers(event, request.attendees());
 
-        // Calculate total from ticket tiers
-        BigDecimal total = BigDecimal.ZERO;
-        List<TicketTier> tiers = new ArrayList<>();
-        for (AttendeeInput ai : request.attendees()) {
-            TicketTier tier = ticketTierRepository.findById(ai.ticketTierId())
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "Ticket tier not found: " + ai.ticketTierId()));
-            if (!tier.getEvent().getId().equals(event.getId())) {
-                throw new IllegalArgumentException(
-                        "Ticket tier " + ai.ticketTierId() + " does not belong to this event");
-            }
-            total = total.add(tier.getPrice());
-            tiers.add(tier);
-        }
+        Booking booking = new Booking();
+        booking.setEvent(event);
+        booking.setPurchaserEmail(request.purchaserEmail());
+        // Shows the ticket in the guest's wallet if they have an account; never a client-supplied ID.
+        booking.setPurchaserId(userRepository.findByEmailIgnoreCase(request.purchaserEmail())
+                .map(User::getId).orElse(null));
+        booking.markComplimentary(issuerId);
+        return BookingResponse.from(saveConfirmed(booking, tiers, request.attendees()));
+    }
+
+    /**
+     * Confirms an attendee's own booking whose price is zero, either because the tickets are free or
+     * because a promo code covers everything. Anything else must be paid through Stripe Checkout.
+     */
+    public BookingResponse createFreeBooking(UUID eventId, User purchaser, String promoCode,
+                                             List<AttendeeInput> attendees) {
+        Event event = findEvent(eventId);
+        List<TicketTier> tiers = findTiers(event, attendees);
+        BigDecimal total = tiers.stream().map(TicketTier::getPrice).reduce(BigDecimal.ZERO, BigDecimal::add);
 
         // Apply promo code if present
-        PromoCode appliedPromo = null;
-        if (request.promoCode() != null && !request.promoCode().isBlank()) {
-            PromoCode promo = promoCodeRepository.findByCode(request.promoCode().toUpperCase())
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "Promo code not found: " + request.promoCode()));
+        if (promoCode != null && !promoCode.isBlank()) {
+            PromoCode promo = promoCodeRepository.findByCode(promoCode.toUpperCase())
+                    .orElseThrow(() -> new IllegalArgumentException("Promo code not found: " + promoCode));
 
             if (!promo.getEvent().getId().equals(event.getId())) {
                 throw new IllegalArgumentException("Promo code is not valid for this event");
@@ -125,22 +110,47 @@ public class BookingCommandService {
             // Increment uses_count
             promo.setUsesCount(promo.getUsesCount() + 1);
             promoCodeRepository.save(promo);
-            appliedPromo = promo;
         }
 
-        // Persist booking
+        if (total.signum() != 0) {
+            throw new IllegalStateException("This booking is not free and must be paid through checkout");
+        }
+
         Booking booking = new Booking();
         booking.setEvent(event);
-        booking.setPurchaserEmail(request.purchaserEmail());
-        booking.setPurchaserId(request.purchaserId());
-        booking.setTotalAmount(total);
+        booking.setPurchaserEmail(purchaser.getEmail());
+        booking.setPurchaserId(purchaser.getId());
+        booking.setTotalAmount(BigDecimal.ZERO);
+        return BookingResponse.from(saveConfirmed(booking, tiers, attendees));
+    }
+
+    private Event findEvent(UUID eventId) {
+        return eventRepository.findById(eventId)
+                .orElseThrow(() -> new IllegalArgumentException("Event not found: " + eventId));
+    }
+
+    private List<TicketTier> findTiers(Event event, List<AttendeeInput> attendees) {
+        List<TicketTier> tiers = new ArrayList<>();
+        for (AttendeeInput ai : attendees) {
+            TicketTier tier = ticketTierRepository.findById(ai.ticketTierId())
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "Ticket tier not found: " + ai.ticketTierId()));
+            if (!tier.getEvent().getId().equals(event.getId())) {
+                throw new IllegalArgumentException(
+                        "Ticket tier " + ai.ticketTierId() + " does not belong to this event");
+            }
+            tiers.add(tier);
+        }
+        return tiers;
+    }
+
+    /** Stores a zero-value booking as CONFIRMED. QR codes are generated later, with the receipt. */
+    private Booking saveConfirmed(Booking booking, List<TicketTier> tiers, List<AttendeeInput> attendees) {
         booking.setStatus("CONFIRMED");
-        booking.setStripePaymentIntentId(request.stripePaymentIntentId());
         Booking savedBooking = bookingRepository.save(booking);
 
-        // Persist attendees
-        for (int i = 0; i < request.attendees().size(); i++) {
-            AttendeeInput ai = request.attendees().get(i);
+        for (int i = 0; i < attendees.size(); i++) {
+            AttendeeInput ai = attendees.get(i);
             Attendee attendee = new Attendee();
             attendee.setBooking(savedBooking);
             attendee.setTicketTier(tiers.get(i));
@@ -149,8 +159,17 @@ public class BookingCommandService {
             attendee.setCheckInStatus(false);
             attendeeRepository.save(attendee);
         }
+        return savedBooking;
+    }
 
-        return BookingResponse.from(savedBooking);
+    /**
+     * Tickets and receipts exist only for confirmed bookings. Without this check, dispatching a
+     * receipt would move an unpaid booking to a status the gate accepts (Policy 2.4).
+     */
+    private static void requireConfirmed(Booking booking) {
+        if (!"CONFIRMED".equals(booking.getStatus()) && !"RECEIPT_DISPATCHED".equals(booking.getStatus())) {
+            throw new IllegalStateException("Receipts are available only for confirmed bookings");
+        }
     }
 
     // ─── Generate Receipt Preview ──────────────────────────────────────────────
@@ -162,6 +181,8 @@ public class BookingCommandService {
     public ReceiptPreviewResponse generateReceiptPreview(UUID bookingId) {
         Booking booking = bookingRepository.findById(bookingId)
                 .orElseThrow(() -> new IllegalArgumentException("Booking not found: " + bookingId));
+
+        requireConfirmed(booking);
 
         List<Attendee> attendees = attendeeRepository.findByBookingId(bookingId);
 
@@ -209,74 +230,14 @@ public class BookingCommandService {
         Booking booking = bookingRepository.findById(bookingId)
                 .orElseThrow(() -> new IllegalArgumentException("Booking not found: " + bookingId));
 
+        requireConfirmed(booking);
+
         String subject = "Your Tickets for " + booking.getEvent().getTitle();
         eventPublisher.publishEvent(new ReceiptDispatchedEvent(
                 booking.getPurchaserEmail(), subject, customHtmlBody, optionalAttachments));
 
         booking.setStatus("RECEIPT_DISPATCHED");
         bookingRepository.save(booking);
-    }
-
-    // ─── Stripe Refund ─────────────────────────────────────────────────────────
-
-    /**
-     * Issues a percentage-based Stripe refund against the booking's payment intent.
-     * Updates booking status to REFUNDED upon success.
-     */
-    public Refund issueRefund(UUID bookingId, double refundPercentage) throws Exception {
-        Booking booking = bookingRepository.findById(bookingId)
-                .orElseThrow(() -> new IllegalArgumentException("Booking not found: " + bookingId));
-
-        if (booking.getStripePaymentIntentId() == null
-                || booking.getStripePaymentIntentId().isBlank()) {
-            throw new IllegalArgumentException(
-                    "This booking has no Stripe Payment Intent on record — cannot refund");
-        }
-
-        if ("REFUNDED".equals(booking.getStatus())) {
-            throw new IllegalStateException("This booking has already been refunded");
-        }
-
-        Refund refund = stripeRefundService.refundPayment(
-                booking.getStripePaymentIntentId(), refundPercentage);
-
-        booking.setStatus("REFUNDED");
-        
-        // Payout recalculation logic
-        if (booking.getPayoutStatus() == com.eventsphere.organizer.ticketing.entity.BookingPayoutStatus.ACCOUNTED && booking.getPayoutId() != null) {
-            com.eventsphere.organizer.payouts.entity.Payout payout = payoutRepository.findById(booking.getPayoutId()).orElse(null);
-            if (payout != null) {
-                BigDecimal refundAmount = booking.getTotalAmount().multiply(BigDecimal.valueOf(refundPercentage / 100.0));
-                if (payout.getStatus() == com.eventsphere.organizer.payouts.entity.PayoutStatus.PENDING) {
-                    payout.setTotalRevenue(payout.getTotalRevenue().subtract(refundAmount));
-                    BigDecimal newPlatformFee = payout.getTotalRevenue().multiply(platformFeePercentage).divide(new BigDecimal("100"));
-                    payout.setPlatformFee(newPlatformFee);
-                    payout.setNetPayoutAmount(payout.getTotalRevenue().subtract(newPlatformFee));
-                    payoutRepository.save(payout);
-                } else if (payout.getStatus() == com.eventsphere.organizer.payouts.entity.PayoutStatus.PAID) {
-                    com.eventsphere.organizer.payouts.entity.OrganizerBankProfile bankProfile = bankProfileRepository.findByTenantId(payout.getTenantId()).orElse(null);
-                    if (bankProfile != null) {
-                        BigDecimal effectiveRefund = refundAmount.subtract(refundAmount.multiply(platformFeePercentage).divide(new BigDecimal("100")));
-                        bankProfile.setNegativeBalance(bankProfile.getNegativeBalance().add(effectiveRefund));
-                        bankProfileRepository.save(bankProfile);
-                    }
-                }
-            }
-        }
-        
-        bookingRepository.save(booking);
-
-        // Update the attendee refund request if it exists
-        attendeeRefundRequestRepository.findByBookingId(bookingId).ifPresent(request -> {
-            request.setStatus("APPROVED");
-            attendeeRefundRequestRepository.save(request);
-        });
-
-        // Delete associated Attendee records to free up event capacity
-        List<Attendee> attendees = attendeeRepository.findByBookingId(bookingId);
-        attendeeRepository.deleteAll(attendees);
-
-        return refund;
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────

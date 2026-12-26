@@ -93,6 +93,9 @@ cloudinary:
 stripe:
   secret:
     key: ${STRIPE_SECRET_KEY}
+  webhook:
+    # Policy 2.4: signing secret (whsec_...) of the Stripe webhook endpoint; no default, fail fast.
+    secret: ${STRIPE_WEBHOOK_SECRET}
 
 # ─── Profile: dev ────────────────────────────────────────────────────────────
 # RSK-06: SQL echo is useful for local debugging but must never run where real PII flows.
